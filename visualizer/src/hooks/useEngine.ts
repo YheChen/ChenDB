@@ -3,11 +3,18 @@
  *
  * Query keys are structured `[resource, databaseId, ...]` so a mutation can
  * invalidate exactly the slice it affected. Inserting a row, for example,
- * changes the records, the page list, the database summary and the event feed,
- * but not the list of databases.
+ * changes the records, the page list, the database summary, the event feed and
+ * the database's size on disk, but nothing belonging to another database.
+ *
+ * Every read here takes an id that can be null, because the explorer renders
+ * before a database is chosen. The null case is expressed with `skipToken`
+ * rather than `enabled`: `skipToken` is the value TanStack accepts in place of
+ * a query function, so the closure below it only ever sees a narrowed `string`
+ * and the compiler enforces what `enabled` could only promise.
  */
 
 import {
+  skipToken,
   useMutation,
   useQuery,
   useQueryClient,
@@ -22,23 +29,23 @@ import {
 import type {
   BufferPoolResponse,
   CatalogResponse,
-  ColumnSpec,
   CreateIndexRequest,
-  IndexDetail,
-  IndexListResponse,
-  IndexSearchResponse,
   DatabaseDetail,
   DatabaseListResponse,
   HealthResponse,
+  IndexDetail,
+  IndexListResponse,
+  IndexSearchResponse,
+  LockTableResponse,
   PageDetailModel,
   PageListResponse,
+  QueryResultModel,
   RecordsResponse,
+  RecoveryReportModel,
+  SessionListResponse,
   TableDetail,
   TransactionListResponse,
-  RecoveryReportModel,
   WalResponse,
-  LockTableResponse,
-  SessionListResponse,
 } from "@/types/api";
 
 export const queryKeys = {
@@ -46,7 +53,6 @@ export const queryKeys = {
   databases: ["databases"] as const,
   database: (id: string) => ["database", id] as const,
   catalog: (id: string) => ["catalog", id] as const,
-  tables: (id: string) => ["tables", id] as const,
   table: (id: string, table: string) => ["table", id, table] as const,
   records: (id: string, table: string, offset: number, limit: number) =>
     ["records", id, table, offset, limit] as const,
@@ -64,18 +70,33 @@ export const queryKeys = {
   sessions: (id: string) => ["sessions", id] as const,
   pages: (id: string) => ["pages", id] as const,
   page: (id: string, pageId: number) => ["page", id, pageId] as const,
-  trace: (id: string) => ["trace", id] as const,
 };
 
-/** Everything that changes when the database is written to. */
+/**
+ * Everything that changes when the database is written to.
+ *
+ * Entries are deliberately *partial* keys. `invalidateQueries` matches by
+ * prefix unless `exact` is set, so `["records", databaseId]` reaches every
+ * table-and-page-sized variant the records hook registers, and the builders
+ * that take an offset, a limit or a node ceiling are written out by hand here
+ * rather than invented arguments to satisfy a builder. One consequence worth
+ * knowing: a builder call whose key starts with a prefix already in this list
+ * is a no-op, which is how `queryKeys.indexes(id)` sat here doing nothing.
+ *
+ * `databases` belongs here even though a write never adds or removes one.
+ * Each entry in that list carries `size_bytes`, `modified_ns` and `is_open`,
+ * and the picker prints the size: leaving it out froze that number between
+ * create and delete, which is the single most visible consequence of an INSERT
+ * in a storage explorer.
+ */
 function invalidateDatabase(
   client: ReturnType<typeof useQueryClient>,
   databaseId: string,
 ): void {
   for (const key of [
+    queryKeys.databases,
     queryKeys.database(databaseId),
     queryKeys.catalog(databaseId),
-    queryKeys.tables(databaseId),
     queryKeys.pages(databaseId),
     queryKeys.bufferPool(databaseId),
     queryKeys.transactions(databaseId),
@@ -83,7 +104,6 @@ function invalidateDatabase(
     queryKeys.recovery(databaseId),
     queryKeys.locks(databaseId),
     queryKeys.sessions(databaseId),
-    queryKeys.indexes(databaseId),
     ["indexes", databaseId],
     ["index", databaseId],
     ["indexSearch", databaseId],
@@ -108,8 +128,7 @@ function invalidateDatabase(
  */
 export function useFeature(name: string): boolean {
   const health = useHealth();
-  const features = health.data?.features as Record<string, boolean> | undefined;
-  return features?.[name] ?? true;
+  return health.data?.features[name] ?? true;
 }
 
 export function useHealth(): UseQueryResult<HealthResponse> {
@@ -133,16 +152,14 @@ export function useDatabases(): UseQueryResult<DatabaseListResponse> {
 export function useDatabase(id: string | null): UseQueryResult<DatabaseDetail> {
   return useQuery({
     queryKey: queryKeys.database(id ?? ""),
-    queryFn: () => api.getDatabase(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getDatabase(id) : skipToken,
   });
 }
 
 export function useCatalog(id: string | null): UseQueryResult<CatalogResponse> {
   return useQuery({
     queryKey: queryKeys.catalog(id ?? ""),
-    queryFn: () => api.getCatalog(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getCatalog(id) : skipToken,
   });
 }
 
@@ -152,8 +169,7 @@ export function useTable(
 ): UseQueryResult<TableDetail> {
   return useQuery({
     queryKey: queryKeys.table(id ?? "", table ?? ""),
-    queryFn: () => api.getTable(id!, table!),
-    enabled: Boolean(id && table),
+    queryFn: id && table ? () => api.getTable(id, table) : skipToken,
     // An unknown table is an expected state, not a transient failure.
     retry: false,
   });
@@ -167,8 +183,8 @@ export function useRecords(
 ): UseQueryResult<RecordsResponse> {
   return useQuery({
     queryKey: queryKeys.records(id ?? "", table ?? "", offset, limit),
-    queryFn: () => api.listRecords(id!, table!, offset, limit),
-    enabled: Boolean(id && table),
+    queryFn:
+      id && table ? () => api.listRecords(id, table, offset, limit) : skipToken,
     retry: false,
     placeholderData: (previous) => previous,
   });
@@ -177,8 +193,7 @@ export function useRecords(
 export function usePages(id: string | null): UseQueryResult<PageListResponse> {
   return useQuery({
     queryKey: queryKeys.pages(id ?? ""),
-    queryFn: () => api.listPages(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.listPages(id) : skipToken,
   });
 }
 
@@ -188,8 +203,9 @@ export function usePage(
 ): UseQueryResult<PageDetailModel> {
   return useQuery({
     queryKey: queryKeys.page(id ?? "", pageId ?? -1),
-    queryFn: () => api.getPage(id!, pageId!),
-    enabled: Boolean(id) && pageId !== null,
+    // Page 0 is a real page, so this is the one id that has to be compared
+    // against null rather than tested for truth.
+    queryFn: id && pageId !== null ? () => api.getPage(id, pageId) : skipToken,
   });
 }
 
@@ -199,8 +215,7 @@ export function useIndexes(
 ): UseQueryResult<IndexListResponse> {
   return useQuery({
     queryKey: queryKeys.indexes(id ?? "", table),
-    queryFn: () => api.listIndexes(id!, table),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.listIndexes(id, table) : skipToken,
   });
 }
 
@@ -211,8 +226,7 @@ export function useIndex(
 ): UseQueryResult<IndexDetail> {
   return useQuery({
     queryKey: queryKeys.index(id ?? "", name ?? "", maxNodes),
-    queryFn: () => api.getIndex(id!, name!, maxNodes),
-    enabled: Boolean(id && name),
+    queryFn: id && name ? () => api.getIndex(id, name, maxNodes) : skipToken,
     // A dropped index is an expected state, not a transient failure.
     retry: false,
   });
@@ -229,8 +243,10 @@ export function useIndexSearch(
 ): UseQueryResult<IndexSearchResponse> {
   return useQuery({
     queryKey: queryKeys.indexSearch(id ?? "", name ?? "", value),
-    queryFn: () => api.searchIndex(id!, name!, value),
-    enabled: Boolean(id && name && value !== ""),
+    queryFn:
+      id && name && value !== ""
+        ? () => api.searchIndex(id, name, value)
+        : skipToken,
     retry: false,
   });
 }
@@ -247,8 +263,7 @@ export function useBufferPool(
 ): UseQueryResult<BufferPoolResponse> {
   return useQuery({
     queryKey: queryKeys.bufferPool(id ?? ""),
-    queryFn: () => api.getBufferPool(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getBufferPool(id) : skipToken,
     refetchInterval,
   });
 }
@@ -258,10 +273,14 @@ export function useBufferPool(
  *
  * Polled for the same reason the pool is: the undo log grows on every write to
  * a page it has not seen yet, and a stream of that would be noise. Unlike the
- * pool, this is also *correctness*-relevant, a forgotten open transaction is
- * something the user must be able to see, so it keeps polling even when the
- * transactions workspace is not on screen, and the top bar reads from the same
- * cache entry.
+ * pool, this is also *correctness*-relevant: a forgotten open transaction is
+ * something the user must be able to see.
+ *
+ * It does not follow that the polling outlives the panel. The explorer renders
+ * one workspace at a time, so leaving this one unmounts the only observer and
+ * the polling stops, which is correct and which an earlier version of this
+ * comment claimed the opposite of. The flag below buys the narrower thing it
+ * says it buys.
  */
 export function useTransactions(
   id: string | null,
@@ -272,12 +291,11 @@ export function useTransactions(
 ): UseQueryResult<TransactionListResponse> {
   return useQuery({
     queryKey: [...queryKeys.transactions(id ?? ""), session ?? "default"],
-    queryFn: () => api.getTransactions(id!, session),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getTransactions(id, session) : skipToken,
     refetchInterval,
-    // Unlike the pool, this keeps polling in a background tab. An open
-    // transaction is state the user is responsible for ending, and finding out
-    // it exists only when the tab regains focus is too late to be useful.
+    // Unlike the pool, this keeps polling in a hidden tab. An open transaction
+    // is state the user is responsible for ending, and finding out it exists
+    // only when the tab regains focus is too late to be useful.
     refetchIntervalInBackground: true,
   });
 }
@@ -299,8 +317,7 @@ export function useWal(
 ): UseQueryResult<WalResponse> {
   return useQuery({
     queryKey: queryKeys.wal(id ?? "", limit),
-    queryFn: () => api.getWal(id!, limit),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getWal(id, limit) : skipToken,
     refetchInterval,
   });
 }
@@ -311,8 +328,7 @@ export function useRecovery(
 ): UseQueryResult<RecoveryReportModel> {
   return useQuery({
     queryKey: queryKeys.recovery(id ?? ""),
-    queryFn: () => api.getRecovery(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getRecovery(id) : skipToken,
   });
 }
 
@@ -322,6 +338,12 @@ export function useRecovery(
  * Polled fast. A lock that is held for two hundred milliseconds is invisible
  * at a one-second refresh, and short-lived contention is most of what there is
  * to see with two consoles driven by hand.
+ *
+ * No `refetchIntervalInBackground`, unlike the transaction list. Both of these
+ * had it, copied from there along with a justification that does not transfer:
+ * a lock is held by a statement that is running right now, so there is nothing
+ * for a hidden tab to keep watch over. The flag only ever cost two requests a
+ * second against a tab nobody was looking at.
  */
 export function useLocks(
   id: string | null,
@@ -329,24 +351,20 @@ export function useLocks(
 ): UseQueryResult<LockTableResponse> {
   return useQuery({
     queryKey: queryKeys.locks(id ?? ""),
-    queryFn: () => api.getLocks(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getLocks(id) : skipToken,
     refetchInterval,
-    refetchIntervalInBackground: true,
   });
 }
 
-/** Every session's transaction, snapshot and lock count. */
+/** Every session's transaction, snapshot and lock count. Polled like locks. */
 export function useSessions(
   id: string | null,
   { refetchInterval = 600 }: { refetchInterval?: number | false } = {},
 ): UseQueryResult<SessionListResponse> {
   return useQuery({
     queryKey: queryKeys.sessions(id ?? ""),
-    queryFn: () => api.getSessions(id!),
-    enabled: Boolean(id),
+    queryFn: id ? () => api.getSessions(id) : skipToken,
     refetchInterval,
-    refetchIntervalInBackground: true,
   });
 }
 
@@ -361,41 +379,32 @@ export function useSessions(
  * showing rows that no longer exist, which is exactly the "fake frontend
  * simulation" this project refuses to ship.
  */
-export function useTransactionAction(
-  databaseId: string | null,
-  session?: string,
-) {
+export function useTransactionAction(databaseId: string, session?: string) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (action: "begin" | "commit" | "rollback") => {
-      const id = databaseId!;
-      if (action === "begin") return api.beginTransaction(id, session);
-      if (action === "commit") return api.commitTransaction(id, session);
-      return api.rollbackTransaction(id, session);
+      if (action === "begin") return api.beginTransaction(databaseId, session);
+      if (action === "commit")
+        return api.commitTransaction(databaseId, session);
+      return api.rollbackTransaction(databaseId, session);
     },
-    onSuccess: () => {
-      if (databaseId) invalidateDatabase(client, databaseId);
-    },
+    onSuccess: () => invalidateDatabase(client, databaseId),
   });
 }
 
-export function useVacuum(databaseId: string | null) {
+export function useVacuum(databaseId: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: () => api.vacuum(databaseId!),
-    onSuccess: () => {
-      if (databaseId) invalidateDatabase(client, databaseId);
-    },
+    mutationFn: () => api.vacuum(databaseId),
+    onSuccess: () => invalidateDatabase(client, databaseId),
   });
 }
 
-export function useCheckpoint(databaseId: string | null) {
+export function useCheckpoint(databaseId: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: () => api.checkpoint(databaseId!),
-    onSuccess: () => {
-      if (databaseId) invalidateDatabase(client, databaseId);
-    },
+    mutationFn: () => api.checkpoint(databaseId),
+    onSuccess: () => invalidateDatabase(client, databaseId),
   });
 }
 
@@ -408,13 +417,11 @@ export function useCheckpoint(databaseId: string | null) {
  * would leave the rest of the explorer confidently wrong, which is the failure
  * mode this project exists to avoid.
  */
-export function useCrash(databaseId: string | null) {
+export function useCrash(databaseId: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: () => api.crash(databaseId!),
-    onSuccess: () => {
-      if (databaseId) invalidateDatabase(client, databaseId);
-    },
+    mutationFn: () => api.crash(databaseId),
+    onSuccess: () => invalidateDatabase(client, databaseId),
   });
 }
 
@@ -456,34 +463,6 @@ export function useSeedSampleDatabase() {
   });
 }
 
-export function useDeleteDatabase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.deleteDatabase(id),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: queryKeys.databases });
-    },
-  });
-}
-
-export function useCreateTable(databaseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (payload: { name: string; columns: ColumnSpec[] }) =>
-      api.createTable(databaseId, payload),
-    onSuccess: () => invalidateDatabase(client, databaseId),
-  });
-}
-
-export function useInsertRecords(databaseId: string, table: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (rows: unknown[][]) =>
-      api.insertRecords(databaseId, table, rows),
-    onSuccess: () => invalidateDatabase(client, databaseId),
-  });
-}
-
 export function useDeleteRecord(databaseId: string, table: string) {
   const client = useQueryClient();
   return useMutation({
@@ -493,11 +472,6 @@ export function useDeleteRecord(databaseId: string, table: string) {
   });
 }
 
-/**
- * Parse SQL. A mutation rather than a query: parsing is an explicit action the
- * user takes (⌘↵), not state to keep in sync. Nothing here invalidates any
- * cache, Milestone 2 parsing has no side effects on the database.
- */
 export function useCreateIndex(databaseId: string) {
   const client = useQueryClient();
   return useMutation({
@@ -509,10 +483,50 @@ export function useCreateIndex(databaseId: string) {
   });
 }
 
+/**
+ * Parse SQL. A mutation rather than a query: parsing is an explicit action the
+ * user takes (⌘↵), not state to keep in sync. Nothing here invalidates any
+ * cache, because parsing has no side effects on the database.
+ */
 export function useParseSql(databaseId: string) {
   return useMutation({
     mutationFn: (sql: string) => api.parseSql(databaseId, sql),
   });
+}
+
+/**
+ * Statement kinds that change what the explorer shows without writing a page
+ * or touching a row.
+ *
+ * The names are the AST node types the server documents on
+ * `QueryResultModel.statement_kind`. They are listed because measuring the
+ * engine is the only way to know: `BEGIN`, `COMMIT` and a `ROLLBACK` with
+ * nothing to undo all report `rows_affected: 0, pages_written: 0`, and all
+ * three move the transaction panel, the lock table and the session list.
+ */
+const TRANSACTION_CONTROL: readonly string[] = [
+  "BeginStatement",
+  "CommitStatement",
+  "RollbackStatement",
+];
+
+/**
+ * Did this statement change anything the rest of the explorer is showing?
+ *
+ * The gate used to be `rows_affected > 0`, which the engine sets only for
+ * INSERT, UPDATE and DELETE, so every DDL statement typed into the SQL console
+ * left the catalog, the disk map and the index list stale. Run against the
+ * engine, `CREATE TABLE` reports 0 rows and 6 written pages, `CREATE INDEX`
+ * 0 and 5, and a plain `SELECT` 0 and 0; so `pages_written` is what separates
+ * a write from a read, and transaction control needs naming separately because
+ * it writes nothing at all.
+ */
+function changedEngineState(result: QueryResultModel): boolean {
+  return (
+    result.rows_affected > 0 ||
+    result.pages_written > 0 ||
+    TRANSACTION_CONTROL.includes(result.statement_kind)
+  );
 }
 
 /**
@@ -525,9 +539,9 @@ export function useRunQuery(databaseId: string, session?: string) {
     mutationFn: ({ sql, maxRows }: { sql: string; maxRows?: number }) =>
       api.runQuery(databaseId, sql, maxRows, session),
     onSuccess: (results) => {
-      // Only invalidate storage views when something was actually written.
-      // A read-only SELECT changes nothing and should not cause a refetch storm.
-      if (results.some((result) => result.rows_affected > 0)) {
+      // A read-only SELECT changes nothing and should not cause a refetch
+      // storm; anything else should.
+      if (results.some(changedEngineState)) {
         invalidateDatabase(client, databaseId);
       }
     },
@@ -545,8 +559,10 @@ export function useSetTraceLevel(databaseId: string) {
   const client = useQueryClient();
   return useMutation({
     mutationFn: (level: TraceLevelName) => api.setTraceLevel(databaseId, level),
+    // The level reaches the UI through `DatabaseDetail.trace_level`, so this is
+    // the invalidation that does the work. A second one on a `["trace", id]`
+    // key used to sit above it, matching a query nothing ever registered.
     onSuccess: () => {
-      void client.invalidateQueries({ queryKey: queryKeys.trace(databaseId) });
       void client.invalidateQueries({
         queryKey: queryKeys.database(databaseId),
       });

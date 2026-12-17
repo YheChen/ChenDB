@@ -20,7 +20,14 @@ const queryClient = new QueryClient({
 export function App() {
   return (
     <QueryClientProvider client={queryClient}>
-      <ErrorBoundary label="ChenDB Explorer">
+      {/*
+        The last resort, not the containment. `ExplorerPage` mounts a boundary
+        per region, so a panel that throws leaves the header, the workspace
+        tabs and the other regions alive. This one catches only a failure in
+        the shell itself, where the alternative is React unmounting the tree
+        and leaving a white page with the reason in the console.
+      */}
+      <ErrorBoundary label="ChenDB">
         <ExplorerPage />
       </ErrorBoundary>
     </QueryClientProvider>

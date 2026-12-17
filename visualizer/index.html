@@ -6,10 +6,59 @@
     <title>ChenDB - Visual Database Explorer</title>
     <meta
       name="description"
-      content="Inspect the internals of a database engine: pages, records, and diagnostic events."
+      content="Watch a relational database engine work: pages and records on disk, query plans, the buffer pool, transactions and the write-ahead log."
     />
+
+    <!--
+      The favicon is the file itself, not a reference to one. `publicDir` is
+      `wasm-public/` for the deployed build and that directory is generated and
+      git-ignored, so an asset committed next to it would never reach the
+      build, and the build uses `--base ./`, so a root-absolute `/favicon.svg`
+      would not resolve either. Three rows on a page, the last one short: the
+      thing this explorer is for. The fill is --accent in light theme,
+      #276ed2, written out because a data URI cannot read a custom property.
+    -->
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3.5' fill='%23276ed2'/%3E%3Cg fill='%23fff'%3E%3Crect x='4' y='4' width='8' height='2' rx='1'/%3E%3Crect x='4' y='7' width='8' height='2' rx='1'/%3E%3Crect x='4' y='10' width='5' height='2' rx='1'/%3E%3C/g%3E%3C/svg%3E"
+    />
+
+    <!-- --surface in src/index.css, converted from oklch to sRGB. -->
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: light)"
+      content="#fbfcfd"
+    />
+    <meta
+      name="theme-color"
+      media="(prefers-color-scheme: dark)"
+      content="#121417"
+    />
+
+    <!--
+      Deliberately no og:image. The preview card is a title, a description and
+      a domain, which is what the tags below produce; an og:image pointing at a
+      screenshot this repo has not captured yet would render as a broken card
+      rather than no card, which is worse. Hence twitter:card "summary" and not
+      "summary_large_image": the large variant exists to frame an image.
+    -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="ChenDB" />
+    <meta property="og:title" content="ChenDB - Visual Database Explorer" />
+    <meta
+      property="og:description"
+      content="Watch a relational database engine work: pages and records on disk, query plans, the buffer pool, transactions and the write-ahead log."
+    />
+    <meta property="og:url" content="https://chendb.vercel.app/" />
+    <meta name="twitter:card" content="summary" />
+
     <script>
       // Apply the stored theme before first paint so there is no flash.
+      //
+      // The key is also STORAGE_KEYS.theme in src/lib/storage.ts. It is spelled
+      // out twice because this script runs before any module loads, which is
+      // the whole reason there is no flash, and so it cannot import anything.
       (function () {
         try {
           const stored = localStorage.getItem("chendb.theme");
@@ -21,9 +70,95 @@
         } catch {}
       })();
     </script>
+
+    <style>
+      /*
+        The first frame, in the shell rather than in JavaScript.
+
+        The deployed build mounts nothing on the synchronous path: it loads
+        wasmBoot, which loads an interpreter, and only then renders its own
+        progress screen. Until that chunk arrives `#root` is empty, so the
+        opening second of a twenty-second boot was a white rectangle, in dark
+        mode too. React clears the container on its first render, so the markup
+        below needs no cleaning up.
+
+        The colours are --surface and --text-primary from src/index.css,
+        converted from oklch, because that stylesheet has not loaded yet
+        either. The `dark` class is already on <html>: the script above put it
+        there.
+      */
+      html,
+      body,
+      #root {
+        height: 100%;
+        margin: 0;
+      }
+
+      html {
+        background: #fbfcfd;
+      }
+
+      html.dark {
+        background: #121417;
+      }
+
+      #boot {
+        display: flex;
+        height: 100%;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        padding: 0 1.5rem;
+        text-align: center;
+        font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+        font-size: 0.8125rem;
+        color: #1f2227;
+      }
+
+      html.dark #boot {
+        color: #e9ebee;
+      }
+
+      #boot small {
+        font-size: 0.6875rem;
+        opacity: 0.65;
+      }
+
+      #boot-noscript {
+        display: none;
+      }
+    </style>
+
+    <!--
+      A <style> inside <noscript> is conforming in exactly one place, here in
+      the head, and it is the only way this shell can say anything useful
+      without running a line of script. Scripting off swaps the two lines: the
+      rules below come after the ones above, at equal specificity.
+    -->
+    <noscript>
+      <style>
+        #boot-status {
+          display: none;
+        }
+
+        #boot-noscript {
+          display: block;
+        }
+      </style>
+    </noscript>
   </head>
   <body class="h-full">
-    <div id="root" class="h-full"></div>
+    <div id="root" class="h-full">
+      <div id="boot">
+        <span>ChenDB</span>
+        <small id="boot-status">Loading…</small>
+        <small id="boot-noscript">
+          This explorer needs JavaScript. The published build runs the database
+          engine itself in this tab.
+        </small>
+      </div>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

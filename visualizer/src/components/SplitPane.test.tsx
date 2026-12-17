@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { SplitPane } from "./SplitPane";
@@ -55,6 +55,21 @@ describe("SplitPane", () => {
 
     await user.keyboard("{Home}");
     expect(separator).toHaveAttribute("aria-valuenow", "30");
+  });
+
+  it("releases the body and the window when it unmounts mid-drag", () => {
+    // The pane sets two styles on <body> and two listeners on window from a
+    // pointer handler. A drag that ends in `pointercancel` never sees a
+    // pointerup, so without an unmount cleanup `user-select: none` sticks for
+    // the rest of the session.
+    const { unmount } = renderPane();
+    fireEvent.pointerDown(screen.getByRole("separator"));
+    expect(document.body.style.userSelect).toBe("none");
+    expect(document.body.style.cursor).toBe("col-resize");
+
+    unmount();
+    expect(document.body.style.userSelect).toBe("");
+    expect(document.body.style.cursor).toBe("");
   });
 
   it("uses the horizontal arrow keys when stacked vertically", async () => {

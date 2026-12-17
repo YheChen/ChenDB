@@ -2,9 +2,14 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { PipelinePanel } from "./PipelinePanel";
+import { RUN_CHORD } from "./runChord";
 import type { AstNodeModel, ParseResponse, TokenModel } from "@/types/api";
 
 const SQL = "SELECT age FROM t WHERE age >= 18";
+
+/** The <li> an AST node occupies, found by the tooltip its row carries. */
+const rowFor = (nodeType: string): HTMLElement =>
+  screen.getByTitle(new RegExp(`^${nodeType}`)).closest("li")!;
 
 function token(
   index: number,
@@ -62,12 +67,21 @@ const RESULT: ParseResponse = {
     token(2, "int_literal", "18", 30, { value: 18 }),
   ],
   statements: [
-    { root_id: 3, kind: "SelectStatement", start: 0, end: SQL.length, text: SQL },
+    {
+      root_id: 3,
+      kind: "SelectStatement",
+      start: 0,
+      end: SQL.length,
+      text: SQL,
+    },
   ],
   ast: {
     root_ids: [3],
     nodes: [
-      node(0, "ColumnRef", 24, 27, { label: "age", attributes: { name: "age" } }),
+      node(0, "ColumnRef", 24, 27, {
+        label: "age",
+        attributes: { name: "age" },
+      }),
       node(1, "Literal", 30, 32, {
         label: "18",
         attributes: { value: 18, data_type: "INTEGER" },
@@ -139,10 +153,41 @@ describe("PipelinePanel", () => {
     expect(onSelect).toHaveBeenLastCalledWith(null);
   });
 
+  it("nests each node inside its parent, so depth is structure", () => {
+    // Depth used to be an aria-hidden `└─` prefix and nothing else, so a
+    // nested expression and a flat run of unrelated nodes were announced
+    // identically, in the one view whose whole subject is what contains what.
+    renderPanel();
+    expect(rowFor("SelectStatement")).toContainElement(rowFor("BinaryOp"));
+    expect(rowFor("BinaryOp")).toContainElement(rowFor("ColumnRef"));
+    expect(rowFor("BinaryOp")).toContainElement(rowFor("Literal"));
+    expect(rowFor("SelectStatement").parentElement).toHaveAttribute(
+      "role",
+      "list",
+    );
+  });
+
+  it("keeps the token list a list once the marker is gone", () => {
+    // Tailwind's preflight sets list-style: none, and VoiceOver drops the list
+    // semantics along with the marker unless the role is spelled out. Asked
+    // for by attribute rather than by role on purpose: `getByRole("list")`
+    // finds a bare <ul> just as happily, because testing-library reads the
+    // implicit role off the tag and never sees the stylesheet. That spelling
+    // passed against a <ul> with the role deleted, which is the whole defect.
+    renderPanel({ view: "tokens" });
+    expect(screen.getByRole("list")).toHaveAttribute("role", "list");
+  });
+
   it("marks the selected node for assistive technology", () => {
     renderPanel({ selection: { kind: "node", nodeId: 2 } });
-    expect(screen.getByTitle(/^BinaryOp/)).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTitle(/^ColumnRef/)).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTitle(/^BinaryOp/)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTitle(/^ColumnRef/)).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   it("switches to the token view", async () => {
@@ -195,13 +240,21 @@ describe("PipelinePanel", () => {
       },
     });
     expect(screen.getByText("No statements")).toBeInTheDocument();
-    expect(screen.getByText(/token view still shows what scanned/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/token view still shows what scanned/),
+    ).toBeInTheDocument();
   });
 
   it("distinguishes a failed tokenize from an empty input", () => {
     renderPanel({
       view: "tokens",
-      result: { ...RESULT, ok: false, lexed_ok: false, tokens: [], token_count: 0 },
+      result: {
+        ...RESULT,
+        ok: false,
+        lexed_ok: false,
+        tokens: [],
+        token_count: 0,
+      },
     });
     expect(screen.getByText("Tokenizing failed")).toBeInTheDocument();
   });
@@ -216,5 +269,44 @@ describe("PipelinePanel", () => {
     });
     expect(screen.getByText("statement 1")).toBeInTheDocument();
     expect(screen.getByText("statement 2")).toBeInTheDocument();
+  });
+  it("counts in words that match the number", () => {
+    // The subtitle used to read "1 statement(s)", which is the shortcut a
+    // reviewer reads as nobody having looked at the singular case.
+    renderPanel();
+    expect(screen.getByText("4 nodes · 1 statement")).toBeInTheDocument();
+
+    renderPanel({ view: "tokens", result: { ...RESULT, token_count: 1 } });
+    expect(screen.getByText("1 token")).toBeInTheDocument();
+  });
+
+  it("spells the run shortcut for the platform the reader is on", () => {
+    // Hardcoding the command glyph told a reader on Windows to press a key
+    // their keyboard does not have; the WASM build reaches any platform.
+    renderPanel({ result: undefined });
+    expect(screen.getByText(/Write some SQL and press/)).toHaveTextContent(
+      RUN_CHORD,
+    );
+  });
+
+  it("wires each tab to the region it controls", () => {
+    renderPanel();
+    const ast = screen.getByRole("tab", { name: "AST" });
+    const panel = screen.getByRole("tabpanel");
+    expect(ast).toHaveAttribute("aria-selected", "true");
+    expect(ast).toHaveAttribute("aria-controls", panel.id);
+    expect(panel).toHaveAttribute("aria-labelledby", ast.id);
+  });
+
+  it("moves between stages with the arrow keys", async () => {
+    // The roles were declared here long before any of the behaviour they
+    // promise: every tab was its own tab stop and no arrow key did anything.
+    const onChangeView = vi.fn();
+    const user = userEvent.setup();
+    renderPanel({ onChangeView });
+
+    screen.getByRole("tab", { name: "AST" }).focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(onChangeView).toHaveBeenCalledWith("tokens");
   });
 });

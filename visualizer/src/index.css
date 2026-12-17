@@ -5,23 +5,93 @@
  * contrast, and legible in both themes. The palette is deliberately small so
  * that colour always means something, a page type, a slot state, an event
  * category, rather than being decoration.
+ *
+ * This file holds the surfaces, borders, text and accent the whole UI is
+ * built from, plus the type scale. It does not hold the semantic colours:
+ * those are BADGE_TONES in components/primitives.tsx, next to the component
+ * that applies them. Five `--color-region-*` tokens used to sit here under a
+ * comment saying the page map and the badges used them, and nothing in the
+ * tree had ever referenced one.
  */
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono",
-    Menlo, Consolas, monospace;
+  --font-mono:
+    ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas,
+    monospace;
 
-  /* Semantic colours for storage concepts, used by the page map and badges. */
-  --color-region-header: oklch(0.62 0.16 258);
-  --color-region-slots: oklch(0.68 0.15 195);
-  --color-region-free: oklch(0.55 0.02 260);
-  --color-region-records: oklch(0.68 0.16 145);
-  --color-region-dead: oklch(0.62 0.18 25);
+  /*
+   * Three type steps below text-xs, because this UI lives down here.
+   *
+   * There were 157 hand-written `text-[9px]`, `text-[10px]` and `text-[11px]`
+   * across 30 files, standing in for a scale that did not exist. The sizes
+   * were not the problem; the missing line height was. Tailwind's `text-xs`
+   * compiles to a font-size *and* a paired leading, while `text-[10px]`
+   * compiles to the font-size alone, so the same 10px label inherited 1.333
+   * inside a text-xs table, 1.429 inside a text-sm container and 1.5 from
+   * preflight everywhere else: one type step, three leadings.
+   *
+   * Each leading below is the next whole pixel that keeps the ratio between
+   * 1.33 and 1.4, which is where text-xs (1.333) and text-sm (1.429) already
+   * sit: 9/12, 10/14, 11/15. None of them is taller than the 16px line box
+   * text-xs establishes, so a dense label never stretches the row it sits in.
+   * They are written as the unitless ratio --text-*--line-height expects, so
+   * these steps compile exactly the way the stock ones do.
+   */
+  --text-tiny: 0.5625rem; /* 9px:  B+ tree node ids, byte offsets */
+  --text-tiny--line-height: calc(0.75 / 0.5625);
+  --text-label: 0.625rem; /* 10px: uppercase field labels, badges */
+  --text-label--line-height: calc(0.875 / 0.625);
+  --text-dense: 0.6875rem; /* 11px: dense table and metadata rows */
+  --text-dense--line-height: calc(0.9375 / 0.6875);
+}
+
+/*
+ * Bridge the themed tokens below into Tailwind so they are ordinary
+ * utilities: bg-surface-sunken, border-subtle, text-secondary, text-accent.
+ *
+ * Before this, the tokens existed but nothing could reach them, so the tree
+ * spelled them out 130 times as `[var(--border-subtle)]` and friends, and the
+ * same colour ended up with two names: `.surface-sunken` for the plain case
+ * and `bg-[var(--surface-sunken)]` wherever a `hover:` prefix was needed,
+ * which a @layer components class cannot take.
+ *
+ * `inline` is load-bearing, not decoration. The theme switch is a `.dark`
+ * class on <html>, so a plain @theme would resolve `var(--surface)` once at
+ * :root and freeze the light value; `inline` substitutes the reference into
+ * the utility instead, and the cascade resolves it under whichever class is
+ * on <html> at the time.
+ */
+@theme inline {
+  --color-surface: var(--surface);
+  --color-surface-raised: var(--surface-raised);
+  --color-surface-sunken: var(--surface-sunken);
+  --color-subtle: var(--border-subtle);
+  --color-primary: var(--text-primary);
+  --color-secondary: var(--text-secondary);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-on-accent: var(--on-accent);
 }
 
 @layer base {
+  /*
+   * Two foregrounds paired with --accent, because one accent value cannot
+   * serve both jobs in both themes. Measured WCAG ratios, not estimates:
+   *
+   *   --on-accent, for text sitting ON a solid accent fill (buttons, the
+   *   selected workspace tab). Light accent is #276ed2 and white reads 4.94:1
+   *   on it, so light is unchanged. Dark accent is #66a5ff, where white reads
+   *   2.51:1, below even the 3:1 large-text floor; the near-black above reads
+   *   7.63:1.
+   *
+   *   --accent-strong, for the accent used AS text on a faint accent tint
+   *   (the `accent` badge). --accent on --accent/15 reads 4.04:1 in light,
+   *   under the 4.5:1 these 10px labels need; the darker value reads 5.72:1.
+   *   Dark needs no second value there (5.21:1 already), and keeping the name
+   *   defined in both themes is what lets the badge carry one class.
+   */
   :root {
     color-scheme: light;
     --surface: oklch(0.99 0.002 260);
@@ -31,6 +101,8 @@
     --text-primary: oklch(0.25 0.01 260);
     --text-secondary: oklch(0.5 0.012 260);
     --accent: oklch(0.55 0.17 258);
+    --accent-strong: oklch(0.47 0.17 258);
+    --on-accent: oklch(1 0 0);
   }
 
   .dark {
@@ -42,6 +114,8 @@
     --text-primary: oklch(0.94 0.004 260);
     --text-secondary: oklch(0.68 0.012 260);
     --accent: oklch(0.72 0.15 258);
+    --accent-strong: oklch(0.72 0.15 258);
+    --on-accent: oklch(0.17 0.01 260);
   }
 
   html,
@@ -69,6 +143,18 @@
   }
 }
 
+/*
+ * `.surface`, `.surface-sunken` and `.text-muted` predate the @theme bridge
+ * above and are kept: 156 call sites say `text-muted` and 23 say
+ * `surface-sunken`, and renaming them is a sweep, not a token fix. They are
+ * not a second vocabulary, because each reads the same custom property the
+ * matching utility does, so `.text-muted` and `text-secondary` are the same
+ * colour by construction rather than by two people agreeing.
+ *
+ * `.surface` is the one that cannot become a utility at all: it sets a
+ * background AND a border colour, which is two Tailwind colours wearing one
+ * name, and that is why every <Panel> says `surface ... border`.
+ */
 @layer components {
   .surface {
     background: var(--surface-raised);

@@ -25,9 +25,51 @@ export function formatDuration(ns: number): string {
   return `${(ns / 1_000_000_000).toFixed(2)} s`;
 }
 
+/**
+ * A 0..1 rate as a percentage, at one precision so two elements cannot
+ * disagree about the same number.
+ *
+ * Five call sites hand-wrote `(x * 100).toFixed(n)` and two of them were the
+ * same field: the buffer pool panel's subtitle read 94% while the counter a
+ * few pixels below it read 93.8%. The decimal is the part worth keeping,
+ * because rounding a hit rate to a whole number hides exactly the movement
+ * you watch a hit rate for. There is deliberately no `digits` argument; one
+ * would re-open the drift this closes.
+ *
+ * 0 and 100 are the two values a decimal says nothing about, so they lose it.
+ * That also leaves `0%` meaning exactly nothing and `0.0%` meaning nearly
+ * nothing, which is a distinction a pool that served one request out of a
+ * million actually has. Non-finite input returns the placeholder, as
+ * `formatBytes` does: a hit rate over zero requests is 0/0.
+ */
+export function formatPercent(fraction: number): string {
+  if (!Number.isFinite(fraction)) return "—";
+  const value = fraction * 100;
+  const digits = value === 0 || value >= 100 ? 0 : 1;
+  return `${value.toFixed(digits)}%`;
+}
+
 /** Thousands separators, so page and row counts stay readable. */
 export function formatCount(value: number): string {
   return value.toLocaleString("en-US");
+}
+
+/**
+ * `0 rows`, `1 row`, `4 rows`, and `1 entry` where English refuses to behave.
+ *
+ * Fifteen user-visible strings used the "row(s)" shortcut, and the
+ * replacements did not converge: four files grew a private `count()`,
+ * `rows()` or `countOf()` that differ only in name, and a dozen more inlined
+ * the ternary. The counts go through `formatCount` because a plural is a
+ * sentence, and a four-digit number in a sentence wants its separator.
+ *
+ * Where an adjective sits between the number and the noun, it belongs in
+ * `one`: `plural(n, "more frame")` reads `4 more frames`. That covers the
+ * call sites that looked like they wanted a bare noun, and keeps the count
+ * and the word that has to agree with it in one expression.
+ */
+export function plural(count: number, one: string, many = `${one}s`): string {
+  return `${formatCount(count)} ${count === 1 ? one : many}`;
 }
 
 /**
@@ -71,16 +113,34 @@ export function formatValue(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
   if (typeof value === "boolean") return value ? "true" : "false";
   if (typeof value === "string") return value;
-  return String(value);
+  if (typeof value === "number" || typeof value === "bigint")
+    return String(value);
+  // Whatever is left arrived as JSON, so it is an array or an object.
+  // `String()` renders both as "[object Object]", which reads like a value the
+  // column holds rather than a shape this function cannot render.
+  return JSON.stringify(value);
 }
 
-/** Percentage of a whole, clamped for layout bars. */
+/**
+ * Percentage of a whole, clamped for layout bars.
+ *
+ * Returns a number, for `width: ${n}%`. `formatPercent` is the one that
+ * returns text for a reader; the two are a hazard to confuse now that they
+ * sit in the same module, so: bars here, sentences there.
+ */
 export function percentOf(part: number, whole: number): number {
   if (whole <= 0) return 0;
   return Math.max(0, Math.min(100, (part / whole) * 100));
 }
 
-/** Join class names, dropping falsy entries. */
+/**
+ * Join class names, dropping falsy entries.
+ *
+ * A join, not a Tailwind merge: `cn("text-label", "text-dense")` returns both,
+ * and which one paints is decided by the order Tailwind emitted the two rules,
+ * not by the order they are listed here. So anything a component has to let a
+ * caller change belongs in a prop, not in a `className`.
+ */
 export function cn(...values: (string | false | null | undefined)[]): string {
   return values.filter(Boolean).join(" ");
 }

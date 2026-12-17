@@ -4,14 +4,21 @@ import { describe, expect, it, vi } from "vitest";
 import { EventTimeline } from "./EventTimeline";
 import type { TraceRecordModel } from "@/types/api";
 
-function makeEvent(overrides: Partial<TraceRecordModel> = {}): TraceRecordModel {
+function makeEvent(
+  overrides: Partial<TraceRecordModel> = {},
+): TraceRecordModel {
   return {
     seq: 1,
     timestamp_ns: 1_700_000_000_000_000_000,
     category: "storage",
     level: "STORAGE",
     event_type: "PageReadEvent",
-    event: { page_id: 3, file_offset: 12288, source: "disk", duration_ns: 4200 },
+    event: {
+      page_id: 3,
+      file_offset: 12288,
+      source: "disk",
+      duration_ns: 4200,
+    },
     ...overrides,
   };
 }
@@ -65,10 +72,16 @@ describe("EventTimeline", () => {
       <EventTimeline
         {...noop}
         connection="open"
-        events={[makeEvent({ seq: 1 }), makeEvent({ seq: 2 }), makeEvent({ seq: 3 })]}
+        events={[
+          makeEvent({ seq: 1 }),
+          makeEvent({ seq: 2 }),
+          makeEvent({ seq: 3 }),
+        ]}
       />,
     );
-    const rendered = screen.getAllByText(/^#\d+$/).map((node) => node.textContent);
+    const rendered = screen
+      .getAllByText(/^#\d+$/)
+      .map((node) => node.textContent);
     expect(rendered).toEqual(["#3", "#2", "#1"]);
   });
 
@@ -79,8 +92,16 @@ describe("EventTimeline", () => {
         {...noop}
         connection="open"
         events={[
-          makeEvent({ seq: 1, category: "storage", event_type: "PageReadEvent" }),
-          makeEvent({ seq: 2, category: "record", event_type: "RecordInsertedEvent" }),
+          makeEvent({
+            seq: 1,
+            category: "storage",
+            event_type: "PageReadEvent",
+          }),
+          makeEvent({
+            seq: 2,
+            category: "record",
+            event_type: "RecordInsertedEvent",
+          }),
         ]}
       />,
     );
@@ -104,10 +125,115 @@ describe("EventTimeline", () => {
         droppedByClient={5}
       />,
     );
-    const notice = screen.getByRole("status");
-    expect(notice).toHaveTextContent("125 events were dropped");
+    const notice = screen.getByText(/125 events were dropped/);
     expect(notice).toHaveTextContent("120 by the server's backpressure policy");
     expect(notice).toHaveTextContent("has gaps");
+  });
+
+  it("announces the drop without putting the counter in the live region", async () => {
+    // role="status" is aria-live="polite" and a polite region re-announces on
+    // every text change. The counter rises on every 100ms flush that
+    // overflows, so the banner used to re-announce ten times a second for as
+    // long as the condition held, which is exactly when the page needs to
+    // stay usable. The live region carries a sentence that does not change.
+    const { rerender } = render(
+      <EventTimeline
+        {...noop}
+        connection="open"
+        events={[makeEvent()]}
+        droppedByClient={5}
+      />,
+    );
+
+    const live = screen.getByRole("status");
+    expect(live).toHaveTextContent("Events are being dropped");
+    expect(live.textContent).not.toMatch(/\d/);
+
+    const before = live.textContent;
+    rerender(
+      <EventTimeline
+        {...noop}
+        connection="open"
+        events={[makeEvent()]}
+        droppedByClient={900}
+      />,
+    );
+    expect(screen.getByRole("status").textContent).toBe(before);
+    expect(screen.getByText(/900 events were dropped/)).toBeInTheDocument();
+  });
+
+  it("falls back to 'all' when the chosen category leaves the buffer", async () => {
+    // Choose "record", press Clear, insert a row. The option is gone with the
+    // buffer, so a controlled <select> renders blank, and every storage event
+    // that arrives afterwards is filtered out by a filter the control no
+    // longer shows while the empty state tells the user to insert a row.
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <EventTimeline
+        {...noop}
+        connection="open"
+        events={[
+          makeEvent({ seq: 1, category: "storage" }),
+          makeEvent({
+            seq: 2,
+            category: "record",
+            event_type: "RecordInsertedEvent",
+          }),
+        ]}
+      />,
+    );
+
+    const select = screen.getByLabelText<HTMLSelectElement>(
+      "Filter events by category",
+    );
+    await user.selectOptions(select, "record");
+    expect(select.value).toBe("record");
+
+    rerender(<EventTimeline {...noop} connection="open" events={[]} />);
+    expect(select.value).toBe("all");
+
+    rerender(
+      <EventTimeline
+        {...noop}
+        connection="open"
+        events={[makeEvent({ seq: 3, category: "storage" })]}
+      />,
+    );
+    expect(screen.getByText("PageRead")).toBeInTheDocument();
+  });
+
+  it("restores the chosen category when it comes back", () => {
+    // The fallback is on the effective filter, not the stored choice, so a
+    // category reappearing restores what the user asked for rather than
+    // quietly leaving them on "all".
+    const storage = makeEvent({ seq: 1, category: "storage" });
+    const record = makeEvent({
+      seq: 2,
+      category: "record",
+      event_type: "RecordInsertedEvent",
+    });
+    const { rerender } = render(
+      <EventTimeline {...noop} connection="open" events={[storage, record]} />,
+    );
+
+    const select = screen.getByLabelText<HTMLSelectElement>(
+      "Filter events by category",
+    );
+    return userEvent.selectOptions(select, "record").then(() => {
+      rerender(
+        <EventTimeline {...noop} connection="open" events={[storage]} />,
+      );
+      expect(select.value).toBe("all");
+      rerender(
+        <EventTimeline
+          {...noop}
+          connection="open"
+          events={[storage, record]}
+        />,
+      );
+      expect(select.value).toBe("record");
+      expect(screen.queryByText("PageRead")).not.toBeInTheDocument();
+    });
   });
 
   it("can be paused, and says so", async () => {

@@ -12,6 +12,18 @@
     "noUnusedParameters": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
+    // The one strict flag held off, and it is held off on measurement rather
+    // than on principle. Turning it on reports 14 errors and every one is the
+    // same shape: a panel declaring `onSelectPage?: (id: number) => void` and
+    // forwarding it to a child that declares it identically. Clearing them
+    // means appending `| undefined` to 24 prop declarations, after which a
+    // props block reads `highlightedPath?: number[]` beside
+    // `selectedPageId?: number | null | undefined`, with nothing on the page
+    // explaining why one carries the suffix and the next does not. The answer
+    // is "whether it happens to be forwarded", which is not a distinction a
+    // reader should have to reconstruct. The flag is worth having where a key
+    // being absent differs from its value being undefined; in a React prop it
+    // never does.
     "exactOptionalPropertyTypes": false,
 
     "skipLibCheck": true,
@@ -24,5 +36,11 @@
     "baseUrl": ".",
     "paths": { "@/*": ["./src/*"] }
   },
-  "include": ["src", "vite.config.ts"]
+  // `../scripts/*.ts` reaches out of this directory on purpose. The one file
+  // there imports `demoSql.ts` and `api.ts` and feeds the guard in
+  // tests/integration/test_demo_sql.py, so it depends on the generated types
+  // more directly than anything in `src` does, and it was in no tsconfig at
+  // all: Node strips its types at runtime without checking them, so a renamed
+  // field surfaced as a failing pytest with no type error naming the cause.
+  "include": ["src", "vite.config.ts", "../scripts/*.ts"]
 }

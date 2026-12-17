@@ -12,7 +12,9 @@ import { describe, expect, it, vi } from "vitest";
 import { BTreeView } from "./BTreeView";
 import type { TreeNodeModel, TreeSnapshotModel } from "@/types/api";
 
-function node(overrides: Partial<TreeNodeModel> & { page_id: number }): TreeNodeModel {
+function node(
+  overrides: Partial<TreeNodeModel> & { page_id: number },
+): TreeNodeModel {
   return {
     level: 0,
     is_leaf: true,
@@ -79,7 +81,9 @@ describe("BTreeView", () => {
   it("draws one sibling link per chained leaf, and none from the last", () => {
     const { container } = render(<BTreeView tree={TREE} />);
     // Two of the three leaves have a next_leaf_id.
-    expect(container.querySelectorAll("line[stroke-dasharray]")).toHaveLength(2);
+    expect(container.querySelectorAll("line[stroke-dasharray]")).toHaveLength(
+      2,
+    );
   });
 
   it("draws a parent edge per child", () => {
@@ -93,15 +97,57 @@ describe("BTreeView", () => {
       screen.getByRole("button", { name: /page 1, internal, 3 entries/ }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /page 2, leaf, 3 entries, 100 bytes free/ }),
+      screen.getByRole("button", {
+        name: /page 2, leaf, 3 entries, 100 bytes free/,
+      }),
     ).toBeInTheDocument();
   });
 
-  it("reports the whole tree in one accessible label", () => {
-    render(<BTreeView tree={TREE} />);
+  it("is a group of nodes, not one image with a caption", () => {
+    // The <svg> used to carry role="img", which is a leaf role: it replaces
+    // its whole subtree with its own label, so every per-node label above was
+    // written and then discarded and the index announced as one sentence,
+    // while tabIndex (a DOM property, not an ARIA one) kept all of the nodes
+    // focusable. jsdom implements no such pruning, which is exactly how this
+    // file asserted getByRole("img") and getByRole("button") against the same
+    // markup and passed both, so the guard has to name the role itself.
+    const { container } = render(<BTreeView tree={TREE} />);
+    const svg = container.querySelector("svg")!;
+    expect(svg.getAttribute("role")).toBe("group");
     expect(
-      screen.getByRole("img", { name: "B+ tree with 4 node(s), height 2" }),
+      screen.getByRole("group", { name: "B+ tree with 4 nodes, height 2" }),
+    ).toBe(svg);
+    expect(svg.querySelectorAll('[role="button"]')).toHaveLength(4);
+  });
+
+  it("counts a single node as one node", () => {
+    render(
+      <BTreeView
+        tree={{
+          root_page_id: 1,
+          height: 1,
+          truncated: false,
+          nodes: [node({ page_id: 1, keys: ["10"], entry_count: 1 })],
+        }}
+      />,
+    );
+    expect(
+      screen.getByRole("group", { name: "B+ tree with 1 node, height 1" }),
     ).toBeInTheDocument();
+  });
+
+  it("only claims a node is a toggle when a selection is tracked", () => {
+    // No caller passes selectedPageId, so every node in every tree was
+    // announcing itself as a toggle button that is not pressed.
+    const { container } = render(<BTreeView tree={TREE} />);
+    expect(
+      container.querySelector("svg")!.querySelectorAll("[aria-pressed]"),
+    ).toHaveLength(0);
+
+    const tracked = render(<BTreeView tree={TREE} selectedPageId={3} />);
+    const svg = tracked.container.querySelector("svg")!;
+    expect(svg.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
+    expect(svg.querySelectorAll('[aria-pressed="false"]')).toHaveLength(3);
   });
 
   it("selects a page when a node is clicked", async () => {
@@ -117,6 +163,56 @@ describe("BTreeView", () => {
     screen.getByRole("button", { name: /page 2, leaf/ }).focus();
     await userEvent.keyboard("{Enter}");
     expect(onSelectPage).toHaveBeenCalledWith(2);
+  });
+
+  it("is one tab stop for the whole tree, not one per node", () => {
+    // A real index is dozens of leaves across, so a stop each meant dozens of
+    // presses to cross one panel, inside a region that scrolls horizontally.
+    const { container } = render(<BTreeView tree={TREE} />);
+    expect(container.querySelectorAll('g[tabindex="0"]')).toHaveLength(1);
+    expect(container.querySelectorAll('g[tabindex="-1"]')).toHaveLength(3);
+  });
+
+  it("walks the edges it draws with the arrow keys", async () => {
+    render(<BTreeView tree={TREE} />);
+    screen.getByRole("button", { name: /page 1, internal/ }).focus();
+
+    // Down follows the first child edge, right moves along the leaf level,
+    // up comes back to the parent that routes to it.
+    await userEvent.keyboard("{ArrowDown}");
+    expect(screen.getByRole("button", { name: /page 2, leaf/ })).toHaveFocus();
+    await userEvent.keyboard("{ArrowRight}");
+    expect(screen.getByRole("button", { name: /page 3, leaf/ })).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    expect(
+      screen.getByRole("button", { name: /page 1, internal/ }),
+    ).toHaveFocus();
+  });
+
+  it("wraps along a level and leaves the tab stop where focus landed", async () => {
+    const { container } = render(<BTreeView tree={TREE} />);
+    screen.getByRole("button", { name: /page 2, leaf/ }).focus();
+
+    await userEvent.keyboard("{ArrowLeft}");
+    const last = screen.getByRole("button", { name: /page 4, leaf/ });
+    expect(last).toHaveFocus();
+    // Tabbing back into the tree must return here, not to the root.
+    expect(last).toHaveAttribute("tabindex", "0");
+    expect(container.querySelectorAll('g[tabindex="0"]')).toHaveLength(1);
+  });
+
+  it("has no arrow key that walks off the tree", async () => {
+    render(<BTreeView tree={TREE} />);
+    const root = screen.getByRole("button", { name: /page 1, internal/ });
+    root.focus();
+    // The root has no parent and is alone on its level.
+    await userEvent.keyboard("{ArrowUp}{ArrowLeft}{ArrowRight}{Home}{End}");
+    expect(root).toHaveFocus();
+
+    const leaf = screen.getByRole("button", { name: /page 4, leaf/ });
+    leaf.focus();
+    await userEvent.keyboard("{ArrowDown}");
+    expect(leaf).toHaveFocus();
   });
 
   it("elides a node with more keys than fit, keeping the first and last", () => {
@@ -191,9 +287,16 @@ describe("BTreeView", () => {
   it("scrolls the leaf a lookup reached into view", () => {
     // Otherwise a highlight on a wide tree lands off-screen and reads as
     // nothing having happened.
-    const { container } = render(<BTreeView tree={TREE} highlightedPath={[1, 4]} />);
-    const scroller = container.querySelector(".overflow-auto") as HTMLDivElement;
-    Object.defineProperty(scroller, "clientWidth", { value: 200, configurable: true });
+    const { container } = render(
+      <BTreeView tree={TREE} highlightedPath={[1, 4]} />,
+    );
+    const scroller = container.querySelector(
+      ".overflow-auto",
+    ) as HTMLDivElement;
+    Object.defineProperty(scroller, "clientWidth", {
+      value: 200,
+      configurable: true,
+    });
     expect(scroller).toBeTruthy();
     // jsdom reports clientWidth 0 by default, so the exact offset is not
     // meaningful; that the effect ran without throwing on a real element is.
@@ -230,6 +333,8 @@ describe("BTreeView", () => {
     };
     const { container } = render(<BTreeView tree={partial} />);
     expect(container.querySelectorAll("path")).toHaveLength(1);
-    expect(container.querySelectorAll("line[stroke-dasharray]")).toHaveLength(0);
+    expect(container.querySelectorAll("line[stroke-dasharray]")).toHaveLength(
+      0,
+    );
   });
 });

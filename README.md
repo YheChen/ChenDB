@@ -668,15 +668,17 @@ python examples/milestone17_differential.py  # the seven bugs SQLite found
 | `python scripts/differential.py --seeds 0:5000` | a real campaign, 80,000 query pairs |
 | `python benchmarks/index_vs_scan.py` | where an index wins, and where it loses |
 | `make bench-all` | every benchmark: pool, B+ tree, joins, transactions, recovery, tracing |
-| `make ci` | lint, typecheck, both suites and every example, in CI's order |
+| `make ci` | all of CI: both linters, both formatters, both suites, every example and both frontend builds |
 | `make demo-sql` | every SQL statement the explorer's buttons produce |
 | `make help` | all of the above |
 
 ## Requirements
 
-Python 3.13+. Node 20+ for the visualizer. The engine has no runtime
-dependencies; FastAPI, Pydantic and uvicorn are needed only by
-`engine/server/`.
+Python 3.13+. Node 22.18+, which is where `node file.ts` first runs without a
+flag: `make demo-sql` and the demo-SQL guard in the Python suite both hand a
+TypeScript file straight to Node, so an older one fails the suite rather than
+skipping it. CI runs Node 24. The engine has no runtime dependencies; FastAPI,
+Pydantic and uvicorn are needed only by `engine/server/`.
 
 ## License
 

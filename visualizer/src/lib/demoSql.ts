@@ -31,7 +31,12 @@
  */
 
 import type { TableDetail } from "@/types/api";
-import { insertRow, insertRows, literalFor, notNullColumn } from "./demoRows.ts";
+import {
+  insertRow,
+  insertRows,
+  literalFor,
+  notNullColumn,
+} from "./demoRows.ts";
 
 export type DemoStatement = {
   /** `workspace/demo[/console]`, stable enough to name in a failure message. */
@@ -157,7 +162,8 @@ export const WAL_DEMOS: WalDemo[] = [
     hint: "Open a transaction and write into it without committing. Then crash, and watch these rows not come back.",
     note: "Fifty rows inside an open transaction, with no commit. They are in the table now and in the log, but with no commit record. Crash the database and recovery will take them back.",
     requiresNoTransaction: true,
-    sql: (table) => `BEGIN;\n${insertRows(table, { from: 900_000, count: 50 })}`,
+    sql: (table) =>
+      `BEGIN;\n${insertRows(table, { from: 900_000, count: 50 })}`,
   },
 ];
 
@@ -175,7 +181,9 @@ export type Walkthrough = Demo<{ alice: string; bob: string }>;
  * the version chain then cannot tell the rows apart.
  */
 export function updateTarget(table: TableDetail) {
-  return table.columns.find((column) => !column.primary_key) ?? table.columns[0];
+  return (
+    table.columns.find((column) => !column.primary_key) ?? table.columns[0]
+  );
 }
 
 export function walkthroughs(table: TableDetail): Walkthrough[] {
@@ -235,6 +243,14 @@ export function walkthroughs(table: TableDetail): Walkthrough[] {
 
 export type Example = { label: string; sql: string; parses: boolean };
 
+/**
+ * A two-table schema and a query that has to choose an order to join it in.
+ *
+ * Offered by the editor's Examples menu as "Joins and aggregation". It builds
+ * its own tables because the interesting part is the *plan*, and a plan needs
+ * statistics, hence the ANALYZE, without which the planner is guessing and
+ * says so.
+ */
 export const JOIN_DEMO_SQL = `-- Two tables, one join, and a planner with something to decide.
 -- Run it, then read the plan: the ON condition became a HashJoin, the WHERE
 -- was pushed BELOW it, and the smaller table is the one being hashed.
@@ -390,7 +406,6 @@ export function sampleDatabaseSql(): string {
   ].join("\n");
 }
 
-
 export const EXAMPLES: Example[] = [
   {
     label: "CREATE TABLE",
@@ -512,13 +527,6 @@ INSERT INTO users VALUES
 
 SELECT email, age * 2 AS doubled FROM users WHERE age >= 18;`;
 
-/**
- * A two-table schema and a query that has to choose an order to join it in.
- *
- * Loaded by the Execution workspace's "Joins" button. It builds its own tables
- * because the interesting part is the *plan*, and a plan needs statistics,
- * hence the ANALYZE, without which the planner is guessing and says so.
- */
 // --------------------------------------------------------------------------
 // The catalogue
 // --------------------------------------------------------------------------
@@ -533,9 +541,10 @@ SELECT email, age * 2 AS doubled FROM users WHERE age >= 18;`;
  */
 export function demoStatements(table: TableDetail): DemoStatement[] {
   const out: DemoStatement[] = [];
-  const add = (entry: Omit<DemoStatement, "parses" | "runs" | "on"> &
-    Partial<DemoStatement>) =>
-    out.push({ parses: true, runs: "ok", on: "seeded", ...entry });
+  const add = (
+    entry: Omit<DemoStatement, "parses" | "runs" | "on"> &
+      Partial<DemoStatement>,
+  ) => out.push({ parses: true, runs: "ok", on: "seeded", ...entry });
 
   for (const workload of WORKLOADS) {
     add({

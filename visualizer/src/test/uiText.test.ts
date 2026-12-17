@@ -32,8 +32,16 @@
  * milestone at all. It was once looser, a reference in the *past* tense was
  * allowed, and `demoSql.ts` had one on purpose, but a milestone number means
  * nothing to somebody using the explorer, and the loose version left the door
- * open to the exact phrasings that went stale. The version badge in `TopBar`
- * says "milestone" without a number and is deliberately still allowed.
+ * open to the exact phrasings that went stale.
+ *
+ * The version badge in `TopBar` is the limit of what this scan can enforce.
+ * It used to render "M" and the milestone number read from `/health`, and no
+ * pattern here could ever have seen it: the source holds a field name, the
+ * number arrives at runtime as data. It now reads the engine version, which
+ * is a thing a reader can check against the build they are running. The
+ * general lesson is the one that badge taught: this guard reads literals, so
+ * a string assembled from a server response has to be judged where it is
+ * assembled, not here.
  *
  * The **em dash rule is also general**: an em dash may not sit against a word.
  * Standalone `—` is a placeholder for an absent value and stays, which is the
@@ -45,6 +53,24 @@
  * strings. Each entry below is a claim that was true once and is false now.
  * It is not exhaustive and cannot be; it is a regression test for six specific
  * lies plus the shape they share.
+ *
+ * ## The token rule
+ *
+ * The last block checks something different: that every `var(--name)` the
+ * source asks for is a name `index.css` actually declares. It is in this file
+ * because it is the same failure mode as the stale tooltips above, a claim the
+ * code makes that nothing checks, and because this is where the tree already
+ * gets walked.
+ *
+ * Seven references to `--border`, `--text` and `--text-muted` shipped in the
+ * indexes feature, and none of those three has ever existed; the real names
+ * are `--border-subtle`, `--text-primary` and `--text-secondary`. Nothing
+ * caught them because nothing can: an unresolvable `var()` is not a CSS error.
+ * The declaration is thrown away at computed-value time and the property falls
+ * back to `unset`, so `border-[var(--border)]` draws the border in the current
+ * text colour and `fill-[var(--text)]` inherits whatever the parent had. The
+ * result is a border and a label that look plausible, in the wrong colour, in
+ * one theme more than the other.
  */
 
 import { readFileSync, readdirSync, statSync } from "node:fs";
@@ -273,5 +299,69 @@ describe("the comment stripper", () => {
     expect(
       /\b(until|arrives? in)\s+Milestone\s*\d+/i.test(stripComments(comment)),
     ).toBe(false);
+  });
+});
+
+describe("CSS custom properties", () => {
+  // Declarations live in one file; `index.css` is the whole token layer.
+  const STYLESHEET = join(SOURCE_ROOT, "index.css");
+
+  function declaredNames(): Set<string> {
+    const names = new Set<string>();
+    for (const line of readFileSync(STYLESHEET, "utf8").split("\n")) {
+      const match = /^\s*(--[\w-]+)\s*:/.exec(line);
+      if (match?.[1]) names.add(match[1]);
+    }
+    return names;
+  }
+
+  function references(): Hit[] {
+    const hits: Hit[] = [];
+    for (const file of [...sourceFiles(SOURCE_ROOT), STYLESHEET]) {
+      readFileSync(file, "utf8")
+        .split("\n")
+        .forEach((line, index) => {
+          for (const match of line.matchAll(/var\(\s*(--[\w-]+)/g)) {
+            const name = match[1];
+            if (name) {
+              hits.push({
+                file,
+                line: index + 1,
+                text: line.trim().slice(0, 120),
+                why: name,
+              });
+            }
+          }
+        });
+    }
+    return hits;
+  }
+
+  it("declares every token the source reads", () => {
+    const declared = declaredNames();
+    const undeclared = references()
+      .filter((hit) => !declared.has(hit.why))
+      .map((hit) => ({
+        ...hit,
+        why: `${hit.why} is not declared in ${STYLESHEET}`,
+      }));
+    expect(
+      undeclared,
+      `var() references to tokens that do not exist:${report(undeclared)}`,
+    ).toEqual([]);
+  });
+
+  it("is reading both halves", () => {
+    // Same reasoning as the walk check above: a scan that finds nothing to
+    // check passes for the wrong reason. These two names are load-bearing and
+    // are read from both a .tsx file and index.css itself.
+    const declared = declaredNames();
+    expect(declared.has("--border-subtle")).toBe(true);
+    expect(declared.has("--accent")).toBe(true);
+
+    const found = references();
+    expect(found.length).toBeGreaterThan(20);
+    expect(found.some((hit) => hit.file === STYLESHEET)).toBe(true);
+    expect(found.some((hit) => hit.file.endsWith(".tsx"))).toBe(true);
   });
 });

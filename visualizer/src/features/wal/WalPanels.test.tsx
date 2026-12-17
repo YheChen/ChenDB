@@ -119,6 +119,30 @@ describe("WalTable", () => {
     expect(
       screen.getByText(/would lose exactly that much/i),
     ).toBeInTheDocument();
+    // Per record, in words. The row is also drawn at 60% opacity, which was
+    // once the only channel this fact had, and opacity reaches neither a
+    // screen reader nor a reader who cannot resolve the difference.
+    expect(screen.getAllByText("staged")).toHaveLength(2);
+  });
+
+  it("does not call a flushed record staged", () => {
+    render(<WalTable wal={wal({ flushed_lsn: 9999 })} />);
+    expect(screen.queryByText("staged")).not.toBeInTheDocument();
+  });
+
+  it("names itself and its columns, so a reader can navigate it", () => {
+    render(<WalTable wal={wal()} />);
+    expect(
+      screen.getByRole("table", { name: /write-ahead log/i }),
+    ).toBeInTheDocument();
+    const headers = screen.getAllByRole("columnheader");
+    expect(headers).toHaveLength(7);
+    for (const header of headers) {
+      expect(header).toHaveAttribute("scope", "col");
+    }
+    // The arrow in the prev column is decoration and is hidden, so the header
+    // a reader hears on every row is the word.
+    expect(headers[6]).toHaveAccessibleName("prev");
   });
 
   it("reports a torn tail as expected rather than as corruption", () => {
@@ -168,8 +192,20 @@ describe("WalCounters", () => {
     // 60 µs per fsync is about 16,667 commits a second, and that number has
     // nothing to do with how much work each transaction did.
     render(<WalCounters wal={wal()} />);
-    expect(screen.getByText("60 µs")).toBeInTheDocument();
+    expect(screen.getByText("60.0 µs")).toBeInTheDocument();
     expect(screen.getByText("16,667/s")).toBeInTheDocument();
+  });
+
+  it("scales the fsync unit instead of pinning it to microseconds", () => {
+    // The panel used to divide by 1000 by hand, so a sync this slow rendered
+    // as "8200 µs" while the recovery report above it printed milliseconds
+    // for the same kind of measurement.
+    render(
+      <WalCounters
+        wal={wal({ stats: { ...wal().stats, mean_sync_ns: 8_200_000 } })}
+      />,
+    );
+    expect(screen.getByText("8.20 ms")).toBeInTheDocument();
   });
 
   it("reports coalescing as a percentage of writes avoided", () => {
@@ -184,7 +220,41 @@ describe("WalCounters", () => {
         })}
       />,
     );
-    expect(screen.getByText("90%")).toBeInTheDocument();
+    expect(screen.getByText("90.0%")).toBeInTheDocument();
+  });
+
+  it("keeps the decimal this figure actually moves in", () => {
+    // The field was built by hand with `toFixed(0)`. A coalescing rate during
+    // a bulk insert climbs through the last tenth and then sits there, so
+    // rounding to a whole number is rounding away the only movement there is:
+    // these two runs are 150 avoided writes apart and both rendered "94%".
+    const counters = (coalesced: number, appended: number) =>
+      render(
+        <WalCounters
+          wal={wal({
+            stats: {
+              ...wal().stats,
+              records_appended: appended,
+              records_coalesced: coalesced,
+            },
+          })}
+        />,
+      );
+
+    const first = counters(938, 62);
+    expect(screen.getByText("93.8%")).toBeInTheDocument();
+    first.unmount();
+
+    counters(940, 60);
+    expect(screen.getByText("94.0%")).toBeInTheDocument();
+  });
+
+  it("says a log that coalesced nothing coalesced exactly nothing", () => {
+    // "0%" and "0.0%" are different claims, and the helper draws the line
+    // where it belongs: this is the first, a pool that avoided one write in a
+    // million is the second.
+    render(<WalCounters wal={wal()} />);
+    expect(screen.getByText("0%")).toBeInTheDocument();
   });
 });
 

@@ -2,9 +2,9 @@
  * The schema browser: what tables exist, and what each one costs.
  *
  * Everything shown is read out of the real system tables. The catalog's own
- * tables can be shown too. They are ordinary heaps holding ordinary rows, which
- * is the point of Milestone 4, but they are hidden by default so the user's
- * schema comes first.
+ * tables can be shown too. They are ordinary heaps holding ordinary rows,
+ * which is the whole claim this panel exists to make, but they are hidden by
+ * default so the user's schema comes first.
  */
 
 import { useState } from "react";
@@ -12,13 +12,19 @@ import {
   Badge,
   Button,
   EmptyState,
-  ErrorNotice,
   Field,
   Panel,
-  Spinner,
+  QueryState,
 } from "@/components/primitives";
 import { useCatalog, useTable } from "@/hooks/useEngine";
-import { cn, formatBytes, formatCount, percentOf } from "@/lib/format";
+import {
+  cn,
+  formatBytes,
+  formatCount,
+  formatPercent,
+  percentOf,
+  plural,
+} from "@/lib/format";
 import type { TableDetail, TableSummary } from "@/types/api";
 
 export function CatalogPanel({
@@ -34,9 +40,8 @@ export function CatalogPanel({
   const query = useCatalog(databaseId);
 
   const subtitle = query.data
-    ? `${formatCount(query.data.tables.length)} table(s) · catalog cache ${(
-        query.data.stats.hit_rate * 100
-      ).toFixed(0)}% hit`
+    ? `${plural(query.data.tables.length, "table")} · catalog cache ` +
+      `${formatPercent(query.data.stats.hit_rate)} hit`
     : undefined;
 
   return (
@@ -55,46 +60,59 @@ export function CatalogPanel({
       }
     >
       {!databaseId ? (
-        <EmptyState title="No database open" hint="Create or select one above." />
-      ) : query.isPending ? (
-        <Spinner label="Reading catalog" />
-      ) : query.isError ? (
-        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.data.tables.length === 0 && !showSystem ? (
         <EmptyState
-          title="No tables yet"
-          hint="Run CREATE TABLE in the Execution workspace, or show the system tables to see the catalog itself."
+          title="No database open"
+          hint="Create or select one above."
         />
       ) : (
-        <ul className="divide-y divide-[var(--border-subtle)]">
-          {query.data.tables.map((table) => (
-            <TableRow
-              key={table.table_id}
-              table={table}
-              selected={table.name === selectedTable}
-              onSelect={() =>
-                onSelectTable(table.name === selectedTable ? null : table.name)
-              }
-            />
-          ))}
-          {showSystem ? (
-            <>
-              <li className="text-muted surface-sunken px-3 py-1 text-[10px] tracking-wide uppercase">
-                system tables
-              </li>
-              {query.data.system_tables.map((table) => (
+        <QueryState
+          query={query}
+          loading="Reading catalog"
+          empty={{
+            // Emptiness here is not "zero rows": with the system tables shown
+            // there is always something to list, because the catalog
+            // describes itself.
+            when: (data) => data.tables.length === 0 && !showSystem,
+            title: "No tables yet",
+            hint: "Run CREATE TABLE in the Execution workspace, or show the system tables to see the catalog itself.",
+          }}
+        >
+          {(data) => (
+            <ul className="divide-y divide-subtle">
+              {data.tables.map((table) => (
                 <TableRow
                   key={table.table_id}
                   table={table}
                   selected={table.name === selectedTable}
                   onSelect={() =>
-                    onSelectTable(table.name === selectedTable ? null : table.name)
+                    onSelectTable(
+                      table.name === selectedTable ? null : table.name,
+                    )
                   }
                 />
               ))}
-            </>
-          ) : null}
-        </ul>
+              {showSystem ? (
+                <>
+                  <li className="text-muted surface-sunken px-3 py-1 text-label tracking-wide uppercase">
+                    system tables
+                  </li>
+                  {data.system_tables.map((table) => (
+                    <TableRow
+                      key={table.table_id}
+                      table={table}
+                      selected={table.name === selectedTable}
+                      onSelect={() =>
+                        onSelectTable(
+                          table.name === selectedTable ? null : table.name,
+                        )
+                      }
+                    />
+                  ))}
+                </>
+              ) : null}
+            </ul>
+          )}
+        </QueryState>
       )}
     </Panel>
   );
@@ -115,10 +133,24 @@ function TableRow({
         type="button"
         onClick={onSelect}
         aria-current={selected ? "true" : undefined}
-        aria-label={`${table.name}, ${table.column_count} columns, ${table.row_count} rows`}
+        // The line below is abbreviated to fit a narrow column, so the
+        // accessible name spells the same numbers out.
+        //
+        // The system clause is here for a different reason: aria-label
+        // replaces the subtree rather than adding to it, so the `system`
+        // badge sitting beside the name was announced to nobody. The
+        // "system tables" heading above those rows is one <li> in the same
+        // list, which a reader moving from button to button never lands on,
+        // so the row itself has to say which half of the list it is in.
+        aria-label={`${table.name}${
+          table.is_system ? ", system table" : ""
+        }, ${plural(table.column_count, "column")}, ${plural(
+          table.row_count,
+          "row",
+        )}`}
         className={cn(
           "w-full px-3 py-2 text-left transition-colors",
-          selected ? "bg-[var(--accent)]/12" : "hover:bg-[var(--surface-sunken)]",
+          selected ? "bg-accent/12" : "hover:bg-surface-sunken",
         )}
       >
         <div className="flex items-baseline gap-2">
@@ -126,11 +158,13 @@ function TableRow({
             {table.name}
           </span>
           {table.is_system ? <Badge tone="meta">system</Badge> : null}
-          <span className="text-muted font-mono text-[10px]">#{table.table_id}</span>
+          <span className="text-muted font-mono text-label">
+            #{table.table_id}
+          </span>
         </div>
-        <p className="text-muted mt-0.5 font-mono text-[10px]">
-          {table.column_count} col · {formatCount(table.row_count)} rows ·{" "}
-          {table.page_count} page{table.page_count === 1 ? "" : "s"}
+        <p className="text-muted mt-0.5 font-mono text-label">
+          {table.column_count} col · {plural(table.row_count, "row")} ·{" "}
+          {plural(table.page_count, "page")}
         </p>
       </button>
     </li>
@@ -150,22 +184,18 @@ export function TableDetailPanel({
   const query = useTable(databaseId, table);
 
   return (
-    <Panel
-      title="Table"
-      subtitle={table ?? "select a table"}
-      className="h-full"
-    >
+    <Panel title="Table" subject={table} className="h-full">
       {!table ? (
         <EmptyState
           title="No table selected"
           hint="Choose one from the catalog to see its columns and what it costs on disk."
         />
-      ) : query.isPending ? (
-        <Spinner label="Reading table" />
-      ) : query.isError ? (
-        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
       ) : (
-        <TableBody detail={query.data} onSelectPage={onSelectPage} />
+        <QueryState query={query} loading="Reading table">
+          {(detail) => (
+            <TableBody detail={detail} onSelectPage={onSelectPage} />
+          )}
+        </QueryState>
       )}
     </Panel>
   );
@@ -190,33 +220,48 @@ function TableBody({
       </div>
 
       <table className="w-full text-left text-xs">
+        <caption className="sr-only">
+          The columns of {detail.name}, in record-layout order
+        </caption>
         <thead className="surface-sunken text-muted">
           <tr>
-            <th className="px-2 py-1 font-medium">#</th>
-            <th className="px-2 py-1 font-medium">column</th>
-            <th className="px-2 py-1 font-medium">type</th>
-            <th className="px-2 py-1 font-medium">width</th>
-            <th className="px-2 py-1 font-medium">constraints</th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              #
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              column
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              type
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              width
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              constraints
+            </th>
           </tr>
         </thead>
         <tbody>
           {detail.columns.map((column, index) => (
-            <tr key={column.name} className="border-t border-[var(--border-subtle)]">
+            <tr key={column.name} className="border-t border-subtle">
               <td
-                className="text-muted px-2 py-1 font-mono text-[10px]"
+                className="text-muted px-2 py-1 font-mono text-label"
                 title="Position in the record layout: the link between the catalog and the on-disk row"
               >
                 {index}
               </td>
               <td className="px-2 py-1 font-medium">{column.name}</td>
-              <td className="px-2 py-1 font-mono text-[11px]">{column.type}</td>
-              <td className="text-muted px-2 py-1 font-mono text-[11px]">
+              <td className="px-2 py-1 font-mono text-dense">{column.type}</td>
+              <td className="text-muted px-2 py-1 font-mono text-dense">
                 {column.fixed_size === null ? "var" : `${column.fixed_size} B`}
               </td>
               <td className="px-2 py-1">
                 <span className="flex gap-1">
                   {column.primary_key ? <Badge tone="accent">PK</Badge> : null}
-                  {!column.nullable ? <Badge tone="neutral">NOT NULL</Badge> : null}
+                  {column.nullable ? null : (
+                    <Badge tone="neutral">NOT NULL</Badge>
+                  )}
                 </span>
               </td>
             </tr>
@@ -225,7 +270,9 @@ function TableBody({
       </table>
 
       <div>
-        <p className="text-muted mb-1 text-[10px] tracking-wide uppercase">storage</p>
+        <p className="text-muted mb-1 text-label tracking-wide uppercase">
+          storage
+        </p>
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1.5 sm:grid-cols-3">
           <Field
             label="rows"
@@ -237,8 +284,14 @@ function TableBody({
             value={formatCount(storage.version_count)}
             title="Row versions physically on the pages. Higher than 'rows' after a delete or an update; the difference is what Vacuum reclaims."
           />
-          <Field label="pages" value={storage.page_count} />
-          <Field label="allocated" value={formatBytes(storage.bytes_allocated)} />
+          {/* The only count in this grid that was not separated: a 47 MiB
+              table is 12,000 pages, and it printed 12000 two cells from a
+              row count printed 12,000. */}
+          <Field label="pages" value={formatCount(storage.page_count)} />
+          <Field
+            label="allocated"
+            value={formatBytes(storage.bytes_allocated)}
+          />
           <Field label="used" value={formatBytes(used)} />
           <Field label="free" value={formatBytes(storage.free_space)} />
           <Field
@@ -248,7 +301,11 @@ function TableBody({
           />
         </dl>
 
+        {/* Decoration over the numbers above, not a substitute for them: the
+            same three figures are in the grid, so nothing here is carried by
+            the bar's colour alone. */}
         <div
+          aria-hidden
           className="surface-sunken mt-2 h-2 overflow-hidden rounded-full"
           title={`${formatBytes(used)} of ${formatBytes(storage.bytes_allocated)} used`}
         >
@@ -260,7 +317,7 @@ function TableBody({
       </div>
 
       <div>
-        <p className="text-muted mb-1 text-[10px] tracking-wide uppercase">
+        <p className="text-muted mb-1 text-label tracking-wide uppercase">
           heap chain · click to inspect
         </p>
         <div className="flex flex-wrap gap-1">
@@ -270,13 +327,13 @@ function TableBody({
               type="button"
               onClick={() => onSelectPage?.(pageId)}
               title={`Inspect page ${pageId}`}
-              className="surface-sunken rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] hover:border-[var(--accent)]"
+              className="surface-sunken rounded border border-subtle px-1.5 py-0.5 font-mono text-label hover:border-accent"
             >
               {pageId}
             </button>
           ))}
         </div>
-        <p className="text-muted mt-1 font-mono text-[10px]">
+        <p className="text-muted mt-1 font-mono text-label">
           first {storage.first_page} → last {storage.last_page}
         </p>
       </div>

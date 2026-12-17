@@ -40,7 +40,16 @@
  * for.
  */
 
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -126,7 +135,9 @@ async function copyWheels(source, target, lock, pyodideVersion) {
       const url = PYODIDE_CDN(pyodideVersion, file);
       const response = await fetch(url);
       if (!response.ok) {
-        throw new Error(`cannot fetch ${file} (${response.status}) from ${url}`);
+        throw new Error(
+          `cannot fetch ${file} (${response.status}) from ${url}`,
+        );
       }
       writeFileSync(destination, Buffer.from(await response.arrayBuffer()));
       fetched += 1;
@@ -163,7 +174,9 @@ function copyPyodide() {
 }
 
 const pyodideDir = join(VISUALIZER, "node_modules", "pyodide");
-const lock = JSON.parse(readFileSync(join(pyodideDir, "pyodide-lock.json"), "utf8"));
+const lock = JSON.parse(
+  readFileSync(join(pyodideDir, "pyodide-lock.json"), "utf8"),
+);
 const pyodideVersion = JSON.parse(
   readFileSync(join(pyodideDir, "package.json"), "utf8"),
 ).version;

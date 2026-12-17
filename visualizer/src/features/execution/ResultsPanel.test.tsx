@@ -12,6 +12,8 @@
 
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
+import { ApiRequestError } from "@/lib/api";
+import { RUN_CHORD } from "@/features/sql/runChord";
 import { ResultsPanel } from "./ResultsPanel";
 import type {
   OperatorNodeModel,
@@ -19,7 +21,10 @@ import type {
   QueryResultModel,
 } from "@/types/api";
 
-function node(operator_type: string, children: string[] = []): OperatorNodeModel {
+function node(
+  operator_type: string,
+  children: string[] = [],
+): OperatorNodeModel {
   return {
     operator_id: `${operator_type.toLowerCase()}_1`,
     operator_type,
@@ -30,7 +35,12 @@ function node(operator_type: string, children: string[] = []): OperatorNodeModel
     estimated_cost: null,
     estimated_io_cost: null,
     estimated_cpu_cost: null,
-  } as OperatorNodeModel;
+    next_calls: 0,
+    input_rows: 0,
+    output_rows: 0,
+    rows_rejected: 0,
+    duration_ns: 0,
+  };
 }
 
 function plan(...types: string[]): PlanModel {
@@ -41,7 +51,7 @@ function plan(...types: string[]): PlanModel {
     rewrites: [],
     estimated_cost: 12.5,
     statistics: null,
-  } as PlanModel;
+  };
 }
 
 function result(overrides: Partial<QueryResultModel> = {}): QueryResultModel {
@@ -63,7 +73,7 @@ function result(overrides: Partial<QueryResultModel> = {}): QueryResultModel {
     truncated: false,
     cancelled: false,
     ...overrides,
-  } as QueryResultModel;
+  };
 }
 
 /** The panel shows the *last* statement of a script, so one is enough. */
@@ -122,5 +132,143 @@ describe("the footer counters", () => {
     const { container } = render1(result({ plan: plan("SeqScan") }));
     expect(container.innerHTML).not.toMatch(/no buffer pool/i);
     expect(container.innerHTML).not.toMatch(/until Milestone/i);
+  });
+});
+
+/**
+ * The row ceiling.
+ *
+ * This is the only panel the user types arbitrary SQL into, and it had no
+ * ceiling at all while every sibling list view declared one. The server's own
+ * limit is 10,000 rows and the editor never lowers it.
+ */
+describe("the row ceiling", () => {
+  const manyRows = (count: number) =>
+    Array.from({ length: count }, (_, i) => [`user${i}@example.com`]);
+
+  it("draws an ordinary result whole and says nothing about it", () => {
+    render1(result({ rows: manyRows(10), rows_returned: 10 }));
+    // One header row plus ten.
+    expect(screen.getAllByRole("row")).toHaveLength(11);
+    expect(screen.queryByText(/not drawn/)).not.toBeInTheDocument();
+  });
+
+  it("caps a large result and says exactly what it held back", () => {
+    render1(result({ rows: manyRows(700), rows_returned: 700 }));
+    expect(screen.getAllByRole("row")).toHaveLength(501);
+    expect(screen.getByText(/…and 200 rows not drawn/)).toBeInTheDocument();
+  });
+
+  it("keeps the footer truthful about the whole result", () => {
+    // The counters report what the engine did, not what the DOM holds.
+    render1(result({ rows: manyRows(700), rows_returned: 700 }));
+    expect(screen.getByText(/returned 700/)).toBeInTheDocument();
+  });
+});
+
+describe("the error notice", () => {
+  const renderError = (error: unknown) =>
+    render(
+      <ResultsPanel results={undefined} isPending={false} error={error} />,
+    );
+
+  it("reads the code off the error class the transport actually throws", () => {
+    // It used to rebuild that shape inline with a `"code" in error` cast.
+    renderError(
+      new ApiRequestError(400, "ParseError", "unexpected token at line 1"),
+    );
+    expect(screen.getByText("ParseError")).toBeInTheDocument();
+    expect(screen.getByText("unexpected token at line 1")).toBeInTheDocument();
+  });
+
+  it("still reports a failure that did not come from the engine", () => {
+    renderError(new Error("Failed to fetch"));
+    expect(screen.getByText("Error")).toBeInTheDocument();
+    expect(screen.getByText("Failed to fetch")).toBeInTheDocument();
+  });
+
+  it("does not take any object with a code for an engine error", () => {
+    // Exactly the shape the `"code" in error` cast used to accept. A rejected
+    // value with a `code` is not the transport's error, and printing its code
+    // as the failure class would be inventing a provenance it does not have.
+    renderError({ code: "ECONNREFUSED", message: "connect ECONNREFUSED" });
+    expect(screen.queryByText("ECONNREFUSED")).not.toBeInTheDocument();
+    expect(screen.getByText("Error")).toBeInTheDocument();
+  });
+});
+
+describe("the empty state", () => {
+  it("names the shortcut the reader's own keyboard has", () => {
+    // The hint spelled the command glyph outright, and `npm run build:wasm`
+    // publishes this explorer as a static site that runs anywhere, so the
+    // first thing a reader on Windows met was a key they do not have.
+    render(
+      <ResultsPanel results={undefined} isPending={false} error={undefined} />,
+    );
+    expect(screen.getByText(/Write a statement and press/)).toHaveTextContent(
+      RUN_CHORD,
+    );
+  });
+});
+
+describe("the results table", () => {
+  it("has an accessible name and scoped column headers", () => {
+    render1(result({ plan: plan("SeqScan") }));
+    expect(
+      screen.getByRole("table", { name: "Query results" }),
+    ).toBeInTheDocument();
+    for (const header of screen.getAllByRole("columnheader")) {
+      expect(header).toHaveAttribute("scope", "col");
+    }
+  });
+
+  it("names each statement's table apart in a script", () => {
+    render(
+      <ResultsPanel
+        results={[result(), result()]}
+        isPending={false}
+        error={undefined}
+      />,
+    );
+    expect(
+      screen.getByRole("table", { name: "Results of statement 1" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("table", { name: "Results of statement 2" }),
+    ).toBeInTheDocument();
+  });
+});
+
+describe("counting", () => {
+  it("says one row, not one row(s)", () => {
+    render1(result({ rows_returned: 1 }));
+    expect(screen.getByText("1 row")).toBeInTheDocument();
+  });
+
+  it("says two rows", () => {
+    render1(result({ rows: [["a"], ["b"]], rows_returned: 2 }));
+    expect(screen.getByText("2 rows")).toBeInTheDocument();
+  });
+
+  it("counts affected rows the same way", () => {
+    render1(
+      result({ returns_rows: false, rows_affected: 1, message: "INSERT 1" }),
+    );
+    expect(screen.getByText(/· 1 row affected/)).toBeInTheDocument();
+  });
+});
+
+describe("while a statement is running", () => {
+  it("does not claim nothing has run", () => {
+    render(<ResultsPanel results={undefined} isPending error={undefined} />);
+    expect(screen.queryByText("Nothing run yet")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent(
+      /Running the statement/,
+    );
+  });
+
+  it("keeps the previous rows on screen during a re-run", () => {
+    render(<ResultsPanel results={[result()]} isPending error={undefined} />);
+    expect(screen.getByText("ada@example.com")).toBeInTheDocument();
   });
 });

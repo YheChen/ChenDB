@@ -1,8 +1,11 @@
 import { render, screen } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { AlternativesPanel, PlanTree } from "./PlanTree";
 import type { OperatorNodeModel, PlanModel } from "@/types/api";
+
+/** The <li> an operator occupies, found by the id the row now prints. */
+const rowFor = (operatorId: string): HTMLElement =>
+  screen.getByText(operatorId).closest("li")!;
 
 function node(
   operator_id: string,
@@ -42,33 +45,35 @@ function plan(root_id: string, nodes: OperatorNodeModel[]): PlanModel {
 
 /** Project ← Filter ← SeqScan, with the statistics a real run produces. */
 const PLAN: PlanModel = plan("project_1", [
-    node("project_1", "Project", {
-      detail: "email, (age * 2)",
-      children: ["filter_1"],
-      input_rows: 2,
-      output_rows: 2,
-      next_calls: 3,
-    }),
-    node("filter_1", "Filter", {
-      detail: "(age >= 18)",
-      children: ["scan_1"],
-      input_rows: 4,
-      output_rows: 2,
-      rows_rejected: 2,
-      next_calls: 3,
-    }),
-    node("scan_1", "SeqScan", {
-      detail: "table=users",
-      output_rows: 4,
-      next_calls: 5,
-    }),
+  node("project_1", "Project", {
+    detail: "email, (age * 2)",
+    children: ["filter_1"],
+    input_rows: 2,
+    output_rows: 2,
+    next_calls: 3,
+  }),
+  node("filter_1", "Filter", {
+    detail: "(age >= 18)",
+    children: ["scan_1"],
+    input_rows: 4,
+    output_rows: 2,
+    rows_rejected: 2,
+    next_calls: 3,
+  }),
+  node("scan_1", "SeqScan", {
+    detail: "table=users",
+    output_rows: 4,
+    next_calls: 5,
+  }),
 ]);
 
 describe("PlanTree", () => {
   it("explains why a statement has no plan", () => {
     render(<PlanTree plan={null} />);
     expect(screen.getByText("No plan")).toBeInTheDocument();
-    expect(screen.getByText(/INSERT and CREATE TABLE have no operator tree/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/INSERT and CREATE TABLE have no operator tree/),
+    ).toBeInTheDocument();
   });
 
   it("renders the tree root-first from the flat node list", () => {
@@ -107,50 +112,70 @@ describe("PlanTree", () => {
     expect(screen.queryByText("−0")).not.toBeInTheDocument();
   });
 
-  it("names every operator for assistive technology", () => {
+  it("prints the operator id the step controls name when they pause", () => {
+    // It used to live only inside an aria-label, so the only way to match a
+    // paused checkpoint against a row was to not be looking at the screen.
     render(<PlanTree plan={PLAN} />);
+    for (const id of ["project_1", "filter_1", "scan_1"]) {
+      expect(screen.getByText(id)).toBeInTheDocument();
+    }
+  });
+
+  it("nests each operator inside its parent, so depth is structure", () => {
+    // Depth used to be a computed paddingLeft and an aria-hidden glyph, which
+    // announced a three-level plan and a flat one identically.
+    render(<PlanTree plan={PLAN} />);
+    expect(rowFor("project_1")).toContainElement(rowFor("filter_1"));
+    expect(rowFor("filter_1")).toContainElement(rowFor("scan_1"));
+    expect(rowFor("project_1").parentElement).toHaveAttribute("role", "list");
+  });
+
+  it("lets a row be read as itself rather than replacing it with a label", () => {
+    // aria-label overrides an element's whole subtree, so the one that used to
+    // sit here hid the predicate, the counts, the estimate and the duration.
+    const { container } = render(<PlanTree plan={PLAN} />);
     expect(
-      screen.getByRole("button", { name: "SeqScan scan_1, 4 rows out" }),
-    ).toBeInTheDocument();
+      container.querySelectorAll("li[aria-label], li [aria-label]"),
+    ).toHaveLength(0);
+
+    const filter = rowFor("filter_1");
+    expect(filter).toHaveTextContent("Filter");
+    expect(filter).toHaveTextContent("(age >= 18)");
+    expect(filter).toHaveTextContent("−2");
+  });
+
+  it("renders the operator badge at the size the row asks for", () => {
+    // The size used to travel in `className`, where it cannot win: `cn` joins
+    // rather than merges, and Tailwind emits `.text-dense` before
+    // `.text-label`, so the Badge's own base painted 10px and the row had no
+    // way to find out. It is a prop now, and this is the only size in the
+    // tree that was ever asked for and not given.
+    render(<PlanTree plan={PLAN} />);
+    const badge = screen.getByText("Filter");
+    expect(badge.className).toContain("text-dense");
+    expect(badge.className).not.toContain("text-label");
+  });
+
+  it("does not pretend an operator row is a control", () => {
+    // Every row was a toggle button reporting aria-pressed="false", wired to an
+    // onClick that no production call site ever supplied.
+    render(<PlanTree plan={PLAN} />);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
   });
 
   it("marks the operator the engine is paused inside", () => {
     render(<PlanTree plan={PLAN} activeOperatorId="filter_1" />);
-    expect(screen.getByRole("button", { name: /Filter filter_1/ })).toHaveAttribute(
-      "aria-current",
-      "step",
-    );
-    expect(
-      screen.getByRole("button", { name: /SeqScan scan_1/ }),
-    ).not.toHaveAttribute("aria-current");
-  });
-
-  it("selects an operator on click and deselects on a second click", async () => {
-    const onSelectOperator = vi.fn();
-    const user = userEvent.setup();
-    const { rerender } = render(
-      <PlanTree plan={PLAN} onSelectOperator={onSelectOperator} />,
-    );
-
-    await user.click(screen.getByRole("button", { name: /Filter filter_1/ }));
-    expect(onSelectOperator).toHaveBeenCalledWith("filter_1");
-
-    rerender(
-      <PlanTree
-        plan={PLAN}
-        onSelectOperator={onSelectOperator}
-        selectedOperatorId="filter_1"
-      />,
-    );
-    await user.click(screen.getByRole("button", { name: /Filter filter_1/ }));
-    expect(onSelectOperator).toHaveBeenLastCalledWith(null);
+    expect(rowFor("filter_1")).toHaveAttribute("aria-current", "step");
+    expect(rowFor("scan_1")).not.toHaveAttribute("aria-current");
   });
 
   it("renders a single-operator plan, as SELECT * produces", () => {
     // An identity projection is dropped by the planner, so the scan is the root.
     render(
       <PlanTree
-        plan={plan("scan_1", [node("scan_1", "SeqScan", { detail: "table=users" })])}
+        plan={plan("scan_1", [
+          node("scan_1", "SeqScan", { detail: "table=users" }),
+        ])}
       />,
     );
     expect(screen.getByText("SeqScan")).toBeInTheDocument();
@@ -240,10 +265,34 @@ describe("PlanTree estimates", () => {
   it("treats over- and under-estimating as equally wrong", () => {
     const over: PlanModel = {
       ...COSTED,
-      nodes: [node("scan_1", "SeqScan", { estimated_rows: 1000, output_rows: 10 })],
+      nodes: [
+        node("scan_1", "SeqScan", { estimated_rows: 1000, output_rows: 10 }),
+      ],
     };
     render(<PlanTree plan={over} />);
     expect(screen.getByText(/100.0x off/)).toBeInTheDocument();
+  });
+
+  it("counts one row as one row, not one row(s)", () => {
+    const single: PlanModel = {
+      ...COSTED,
+      nodes: [node("scan_1", "SeqScan", { estimated_rows: 1, output_rows: 1 })],
+    };
+    render(<PlanTree plan={single} />);
+    expect(
+      screen.getByTitle(/^planner expected 1 row, got 1/),
+    ).toBeInTheDocument();
+  });
+
+  it("counts two rows as two rows", () => {
+    const pair: PlanModel = {
+      ...COSTED,
+      nodes: [node("scan_1", "SeqScan", { estimated_rows: 2, output_rows: 2 })],
+    };
+    render(<PlanTree plan={pair} />);
+    expect(
+      screen.getByTitle(/^planner expected 2 rows, got 2/),
+    ).toBeInTheDocument();
   });
 });
 
@@ -251,7 +300,9 @@ describe("AlternativesPanel", () => {
   it("lists every path considered, not just the winner", () => {
     render(<AlternativesPanel plan={COSTED} />);
     expect(screen.getByText("Sequential scan of users")).toBeInTheDocument();
-    expect(screen.getByText("Index scan on users_age (age = 30)")).toBeInTheDocument();
+    expect(
+      screen.getByText("Index scan on users_age (age = 30)"),
+    ).toBeInTheDocument();
   });
 
   it("says why the loser lost", () => {
@@ -259,6 +310,22 @@ describe("AlternativesPanel", () => {
     expect(
       screen.getByText(/14.8x the cost of the chosen plan/),
     ).toBeInTheDocument();
+  });
+
+  it("says 'chosen' in words, not only as a triangle", () => {
+    // ▶ and ○ are read out as the names of two shapes, and "· cheapest" is a
+    // different claim: a rejected_because can separate cheapest from chosen.
+    render(<AlternativesPanel plan={COSTED} />);
+    expect(screen.getByText("▶")).toHaveAttribute("aria-hidden", "true");
+
+    const chosen = screen
+      .getByText("Index scan on users_age (age = 30)")
+      .closest("li")!;
+    const rejected = screen
+      .getByText("Sequential scan of users")
+      .closest("li")!;
+    expect(chosen).toHaveTextContent("chosen ·");
+    expect(rejected).not.toHaveTextContent("chosen ·");
   });
 
   it("shows the cost of each", () => {

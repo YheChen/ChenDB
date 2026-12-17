@@ -1,7 +1,7 @@
 /**
  * One console: one session, one transaction, one view of the database.
  *
- *   ┌─ alice ──────────────── read committed ── #7 active ──┐
+ *   ┌─ SESSION alice ──────── read committed ── #7 active ──┐
  *   │ [BEGIN] [COMMIT] [ROLLBACK]     snapshot xmin=7 xmax=9│
  *   │ SELECT * FROM users;                          [ Run ] │
  *   ├───────────────────────────────────────────────────────┤
@@ -27,7 +27,7 @@ import {
   useTransactionAction,
   useTransactions,
 } from "@/hooks/useEngine";
-import { cn, formatValue } from "@/lib/format";
+import { cn, formatValue, plural } from "@/lib/format";
 import type { QueryResultModel, SessionModel } from "@/types/api";
 
 export function SessionConsole({
@@ -53,14 +53,24 @@ export function SessionConsole({
   // `waiting_for` is optional on the wire (Pydantic gives it a default), so a
   // session that has never blocked may not carry the field at all.
   const waitingFor = info?.waiting_for ?? [];
+  const statements = info?.statements ?? 0;
+  const snapshotsTaken = info?.snapshots_taken ?? 0;
+  const locksHeld = info?.locks_held ?? 0;
 
   return (
     <Panel
       className="h-full"
-      title={session}
+      title="Session"
+      // The session name goes through `subject` rather than `title`: `title`
+      // is uppercased, so this header read ALICE directly above a button
+      // reading "Run as alice".
+      subject={session}
       subtitle={
         info?.transaction_id
-          ? `#${info.transaction_id} · ${info.isolation_level ?? ""}`
+          ? `#${info.transaction_id}` +
+            // The isolation level is optional on the wire, and the separator
+            // used to be printed either way, leaving a trailing "#7 · ".
+            (info.isolation_level ? ` · ${info.isolation_level}` : "")
           : "no transaction"
       }
       actions={
@@ -86,7 +96,7 @@ export function SessionConsole({
       }
     >
       <div className="flex min-h-0 flex-col">
-        <div className="space-y-1 border-b border-[var(--border-subtle)] px-3 py-2 font-mono text-[11px]">
+        <div className="space-y-1 border-b border-subtle px-3 py-2 font-mono text-dense">
           {info?.snapshot ? (
             <p
               className="text-muted"
@@ -98,11 +108,11 @@ export function SessionConsole({
             <p className="text-muted">no snapshot; nothing read yet</p>
           )}
           <p className="text-muted flex flex-wrap gap-x-3">
-            <span>{info?.statements ?? 0} stmt</span>
+            <span>{plural(statements, "stmt")}</span>
             <span title="One per transaction under repeatable read, one per statement under read committed">
-              {info?.snapshots_taken ?? 0} snapshot(s)
+              {plural(snapshotsTaken, "snapshot")}
             </span>
-            <span>{info?.locks_held ?? 0} lock(s)</span>
+            <span>{plural(locksHeld, "lock")}</span>
             {waitingFor.length > 0 ? (
               <Badge tone="danger">
                 waiting on {waitingFor.map((t) => `#${t}`).join(", ")}
@@ -119,9 +129,9 @@ export function SessionConsole({
             rows={3}
             aria-label={`SQL for ${session}`}
             className={cn(
-              "w-full resize-y rounded border border-[var(--border-subtle)]",
-              "bg-[var(--surface-sunken)] px-2 py-1.5 font-mono text-[11px]",
-              "focus:outline-none focus:ring-1 focus:ring-[var(--accent)]",
+              "w-full resize-y rounded border border-subtle",
+              "bg-surface-sunken px-2 py-1.5 font-mono text-dense",
+              "focus:ring-1 focus:ring-accent focus:outline-none",
             )}
           />
           <Button
@@ -131,29 +141,49 @@ export function SessionConsole({
               run.mutate({ sql }, { onSuccess: (data) => setResults(data) })
             }
           >
-            Run as {session}
+            {run.isPending ? "Running…" : `Run as ${session}`}
           </Button>
           {run.isError ? <ErrorNotice error={run.error} /> : null}
           {act.isError ? <ErrorNotice error={act.error} /> : null}
           {act.data ? (
-            <p className="text-muted font-mono text-[11px]">
+            <p className="text-muted font-mono text-dense">
               {act.data.message}
             </p>
           ) : null}
         </div>
 
-        <div className="min-h-0 flex-1 overflow-auto border-t border-[var(--border-subtle)]">
-          <Results results={results} />
+        <div className="min-h-0 flex-1 overflow-auto border-t border-subtle">
+          {/*
+            The blocked case said nothing at all. A dimmed button over the
+            previous run's rows is indistinguishable from a click that never
+            registered, and this is the one workspace built to show a statement
+            waiting on another session's lock, so the sentence below is the
+            demonstration rather than decoration around it. A spinner would say
+            less than the sentence does.
+          */}
+          {run.isPending ? (
+            <p className="text-muted border-b border-subtle px-3 py-2 text-dense">
+              Waiting for the engine. If the other session holds this row, it
+              stays here until that session commits or rolls back.
+            </p>
+          ) : null}
+          <Results results={results} session={session} />
         </div>
       </div>
     </Panel>
   );
 }
 
-function Results({ results }: { results: QueryResultModel[] | null }) {
+function Results({
+  results,
+  session,
+}: {
+  results: QueryResultModel[] | null;
+  session: string;
+}) {
   if (!results) {
     return (
-      <p className="text-muted p-3 text-[11px]">
+      <p className="text-muted p-3 text-dense">
         Run something. Whatever comes back is what <em>this</em> session can
         see, which is not necessarily what the other one can.
       </p>
@@ -163,16 +193,23 @@ function Results({ results }: { results: QueryResultModel[] | null }) {
   const last = results[results.length - 1];
   if (!last?.returns_rows) {
     return (
-      <p className="p-3 font-mono text-[11px]">{last?.message || "done"}</p>
+      <p className="p-3 font-mono text-dense">{last?.message || "done"}</p>
     );
   }
 
   return (
-    <table className="w-full border-collapse font-mono text-[11px]">
-      <thead className="bg-[var(--surface-sunken)] sticky top-0">
+    <table className="w-full border-collapse font-mono text-dense">
+      {/*
+        Two of these tables sit side by side holding different rows of the same
+        table, which is the entire point of the workspace and is carried
+        visually by which half of the split the table is in. The caption is
+        what carries it to anyone not reading the layout.
+      */}
+      <caption className="sr-only">Rows {session} can see</caption>
+      <thead className="sticky top-0 bg-surface-sunken">
         <tr className="text-muted text-left">
           {last.columns.map((column) => (
-            <th key={column.name} className="px-2 py-1 font-medium">
+            <th key={column.name} scope="col" className="px-2 py-1 font-medium">
               {column.name}
             </th>
           ))}
@@ -180,7 +217,7 @@ function Results({ results }: { results: QueryResultModel[] | null }) {
       </thead>
       <tbody>
         {last.rows.map((row, index) => (
-          <tr key={index} className="border-t border-[var(--border-subtle)]">
+          <tr key={index} className="border-t border-subtle">
             {row.map((value, column) => (
               <td key={column} className="px-2 py-1">
                 {formatValue(value)}

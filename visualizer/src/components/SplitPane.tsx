@@ -7,7 +7,7 @@
  * reachable without a mouse.
  */
 
-import { useCallback, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/format";
 
 const KEYBOARD_STEP_PERCENT = 4;
@@ -72,6 +72,15 @@ export function SplitPane({
     window.addEventListener("pointerup", stopDragging);
   }, [isHorizontal, onPointerMove, stopDragging]);
 
+  // Dragging is the one thing in this tree that reaches outside React, to two
+  // window listeners and two styles on <body>, and nothing used to undo them
+  // if the pane unmounted mid-drag. It mostly self-heals, because
+  // `stopDragging` is still attached to window pointerup and the pointer is by
+  // definition still down. The path that does not is `pointercancel` on touch,
+  // where pointerup never arrives and `user-select: none` stays on the body
+  // for the rest of the session, on every other pane as well as this one.
+  useEffect(() => () => stopDragging(), [stopDragging]);
+
   const onKeyDown = useCallback(
     (event: React.KeyboardEvent) => {
       const decrease = isHorizontal ? "ArrowLeft" : "ArrowUp";
@@ -95,7 +104,11 @@ export function SplitPane({
   return (
     <div
       ref={containerRef}
-      className={cn("flex min-h-0 min-w-0", isHorizontal ? "flex-row" : "flex-col", className)}
+      className={cn(
+        "flex min-h-0 min-w-0",
+        isHorizontal ? "flex-row" : "flex-col",
+        className,
+      )}
     >
       <div
         className="flex min-h-0 min-w-0"
@@ -104,6 +117,12 @@ export function SplitPane({
       >
         {first}
       </div>
+      {/*
+        A separator carrying aria-valuenow is the ARIA window splitter, which is
+        a widget: it takes the tab stop and the arrow keys. jsx-a11y reads the
+        role alone and files every separator under decoration.
+      */}
+      {/* eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions */}
       <div
         role="separator"
         aria-orientation={isHorizontal ? "vertical" : "horizontal"}
@@ -118,14 +137,14 @@ export function SplitPane({
         className={cn(
           "group relative shrink-0 bg-transparent transition-colors",
           isHorizontal
-            ? "w-1.5 cursor-col-resize hover:bg-[var(--accent)]/30"
-            : "h-1.5 cursor-row-resize hover:bg-[var(--accent)]/30",
+            ? "w-1.5 cursor-col-resize hover:bg-accent/30"
+            : "h-1.5 cursor-row-resize hover:bg-accent/30",
         )}
       >
         <span
           aria-hidden
           className={cn(
-            "absolute bg-[var(--border-subtle)]",
+            "absolute bg-subtle",
             isHorizontal
               ? "top-0 bottom-0 left-1/2 w-px -translate-x-1/2"
               : "top-1/2 right-0 left-0 h-px -translate-y-1/2",

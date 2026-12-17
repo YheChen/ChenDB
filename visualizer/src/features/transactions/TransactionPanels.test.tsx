@@ -76,7 +76,21 @@ describe("UndoLogPanel", () => {
         pageSize={4096}
       />,
     );
-    expect(screen.getByText(/first/)).toBeInTheDocument();
+    expect(screen.getByText("↩ first")).toBeInTheDocument();
+  });
+
+  it("names itself and its columns, so a reader can navigate it", () => {
+    render(
+      <UndoLogPanel records={[record({ sequence: 0 })]} pageSize={4096} />,
+    );
+    expect(
+      screen.getByRole("table", { name: /rollback order/i }),
+    ).toBeInTheDocument();
+    const headers = screen.getAllByRole("columnheader");
+    expect(headers).toHaveLength(4);
+    for (const header of headers) {
+      expect(header).toHaveAttribute("scope", "col");
+    }
   });
 
   it("shows each image's size, which is always one page", () => {
