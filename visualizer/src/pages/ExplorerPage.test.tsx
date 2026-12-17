@@ -189,6 +189,19 @@ function show(node: ReactNode) {
 }
 
 /**
+ * The engine pill in the top bar.
+ *
+ * Asked for by name rather than taken as the page's only `role="status"`.
+ * Every `Spinner` is a status region too, so from the moment a panel starts
+ * loading there are several, and which of them are mounted when a given line
+ * runs depends on how far the stubbed transport's promises happen to have
+ * got. Unnamed, this raced green here and red on CI.
+ */
+function enginePill(): HTMLElement {
+  return screen.getByRole("status", { name: "Engine status" });
+}
+
+/**
  * The workspace tabs, once `/health` has answered.
  *
  * Waiting for the status pill rather than for the tablist, because the
@@ -201,9 +214,7 @@ function show(node: ReactNode) {
  * the file out on a signal that has nothing to do with them.
  */
 async function workspaceTabs(): Promise<HTMLElement[]> {
-  await waitFor(() =>
-    expect(screen.getByRole("status")).toHaveTextContent(VERSION),
-  );
+  await waitFor(() => expect(enginePill()).toHaveTextContent(VERSION));
   const tablist = screen.getByRole("tablist", { name: "Workspace" });
   return within(tablist).getAllByRole("tab");
 }
@@ -293,7 +304,7 @@ describe("the explorer shell", () => {
     setTransport(engine());
     show(<ExplorerPage />);
 
-    const status = screen.getByRole("status");
+    const status = enginePill();
     await waitFor(() => expect(status).toHaveTextContent(VERSION));
     // The milestone number is in the /health payload this stub answered with,
     // which is the only way it could reach the chrome again: assembled from a

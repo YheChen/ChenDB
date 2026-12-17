@@ -126,12 +126,17 @@ export function TopBar({
         it is the badge's own foreground, so it cannot drift away from the text
         beside it the way three hand-written pairs of colours had begun to.
 
+        It is named because it is not the page's only status region: every
+        `Spinner` is one too, so a reader listing regions would otherwise meet
+        several called nothing. The name does not displace the pill's text,
+        which is what a live region announces when it changes.
+
         The pill is a badge at badge size now, 10px rather than 11px. Passing
         `text-dense` to get the old size back does nothing: Tailwind emits
         `.text-label` after `.text-dense`, both at one class of specificity, so
         the one the class attribute lists last is not the one that wins.
       */}
-      <span role="status" className="flex">
+      <span role="status" aria-label="Engine status" className="flex">
         <Badge
           tone={connected ? "ok" : starting ? "warn" : "danger"}
           className="gap-1.5"
