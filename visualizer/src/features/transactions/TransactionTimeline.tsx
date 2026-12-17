@@ -17,13 +17,15 @@
  */
 
 import { Badge, EmptyState, type BadgeTone } from "@/components/primitives";
-import { cn, formatCount, formatDuration } from "@/lib/format";
+import { cn, formatCount, formatDuration, plural } from "@/lib/format";
 import type { TransactionModel } from "@/types/api";
 
 const STATE_TONE: Record<string, BadgeTone> = {
   active: "accent",
   failed: "danger",
-  committed: "heap",
+  // `ok` rather than the `heap` alias: a committed transaction is a settled
+  // outcome, not a page type that happened to be the same green.
+  committed: "ok",
   aborted: "danger",
 };
 
@@ -47,13 +49,13 @@ export function TransactionTimeline({
 
   return (
     <div className="min-h-0 overflow-auto">
-      <ul className="divide-y divide-[var(--border-subtle)]">
+      <ul className="divide-y divide-subtle">
         {transactions.map((transaction) => (
           <Row key={transaction.transaction_id} transaction={transaction} />
         ))}
       </ul>
       {atLimit ? (
-        <p className="text-muted px-2 py-1 text-[10px]">
+        <p className="text-muted px-2 py-1 text-label">
           Only the last {historyLimit} finished transactions are kept.
         </p>
       ) : null}
@@ -66,8 +68,8 @@ function Row({ transaction }: { transaction: TransactionModel }) {
   return (
     <li
       className={cn(
-        "flex items-center gap-2 px-2 py-1.5 font-mono text-[11px]",
-        open && "bg-[var(--accent)]/5",
+        "flex items-center gap-2 px-2 py-1.5 font-mono text-dense",
+        open && "bg-accent/5",
       )}
     >
       <span className="text-muted w-10 shrink-0">
@@ -87,8 +89,7 @@ function Row({ transaction }: { transaction: TransactionModel }) {
         {transaction.implicit ? "implicit" : "explicit"}
       </Badge>
       <span className="text-muted">
-        {formatCount(transaction.statements)} stmt
-        {transaction.statements === 1 ? "" : "s"}
+        {plural(transaction.statements, "stmt")}
       </span>
       <span className="text-muted">{describePages(transaction)}</span>
       <span className="text-muted ml-auto">
@@ -105,7 +106,5 @@ function describePages(transaction: TransactionModel): string {
   if (transaction.state === "active" || transaction.state === "failed") {
     return `${formatCount(transaction.pages_held)} held`;
   }
-  return `${formatCount(transaction.pages_written)} write${
-    transaction.pages_written === 1 ? "" : "s"
-  }`;
+  return plural(transaction.pages_written, "write");
 }

@@ -14,11 +14,12 @@
 import Editor, { type OnMount } from "@monaco-editor/react";
 import { useCallback, useEffect, useRef } from "react";
 import type * as monacoNs from "monaco-editor/esm/vs/editor/editor.api";
-import { Button, Panel } from "@/components/primitives";
+import { BADGE_TONES, Button, Panel } from "@/components/primitives";
 import { CHENDB_SQL, configureMonaco } from "@/lib/monaco";
 import { EXAMPLES } from "@/lib/demoSql";
-import { formatDuration } from "@/lib/format";
+import { cn, formatDuration, plural } from "@/lib/format";
 import type { ParseResponse, SqlErrorModel } from "@/types/api";
+import { RUN_CHORD } from "./runChord";
 
 /** `expected` is optional on the wire; normalise it once. */
 function expectedList(error: SqlErrorModel): string[] {
@@ -36,7 +37,7 @@ export function SqlEditor({
   theme,
   highlight,
   onCursorOffset,
-  runLabel = "Parse ⌘↵",
+  runLabel = `Parse ${RUN_CHORD}`,
   title = "SQL",
 }: {
   sql: string;
@@ -48,33 +49,52 @@ export function SqlEditor({
   /** Character range to highlight, from the AST or token selection. */
   highlight: { start: number; end: number } | null;
   onCursorOffset: (offset: number) => void;
-  /** The primary action's label. "Parse ⌘↵" in the SQL workspace, "Run ⌘↵" in Execution. */
+  /** The primary action's label: "Parse" here, "Run" in Execution. */
   runLabel?: string;
   title?: string;
 }) {
   const editorRef = useRef<monacoNs.editor.IStandaloneCodeEditor | null>(null);
   const monacoRef = useRef<typeof monacoNs | null>(null);
-  const decorationsRef = useRef<monacoNs.editor.IEditorDecorationsCollection | null>(
-    null,
-  );
+  const decorationsRef =
+    useRef<monacoNs.editor.IEditorDecorationsCollection | null>(null);
 
-  const onMount: OnMount = useCallback(
-    (editor, monaco) => {
-      editorRef.current = editor;
-      monacoRef.current = monaco;
-      decorationsRef.current = editor.createDecorationsCollection([]);
+  /*
+   * Everything registered on the editor reads its handlers through this ref,
+   * and the ref is refreshed on every render.
+   *
+   * `@monaco-editor/react` takes `onMount` into a ref on its first render and
+   * never reassigns it, then calls it from one effect keyed on "is the editor
+   * ready". So `onMount` runs exactly once, with the first render's closures,
+   * for the lifetime of the editor. This used to be a `useCallback` with
+   * `[onParse, onCursorOffset]` as its dependencies, which says the opposite:
+   * it made the defect read as handled. In practice the run chord re-parsed
+   * the startup text forever, and the cursor-to-AST link this file's header
+   * calls the point of the panel only ever fired against text the user had
+   * not typed.
+   *
+   * The empty dependency array below is now a true statement rather than a
+   * misleading one.
+   */
+  const handlers = useRef({ onParse, onCursorOffset });
+  useEffect(() => {
+    handlers.current = { onParse, onCursorOffset };
+  });
 
-      editor.addCommand(
-        monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter,
-        () => onParse(),
-      );
-      editor.onDidChangeCursorPosition((event) => {
-        const offset = editor.getModel()?.getOffsetAt(event.position);
-        if (offset !== undefined) onCursorOffset(offset);
-      });
-    },
-    [onParse, onCursorOffset],
-  );
+  const onMount: OnMount = useCallback((editor, monaco) => {
+    editorRef.current = editor;
+    monacoRef.current = monaco;
+    decorationsRef.current = editor.createDecorationsCollection([]);
+
+    // CtrlCmd is Cmd on Apple platforms and Ctrl elsewhere; RUN_CHORD spells
+    // whichever one this reader has.
+    editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.Enter, () =>
+      handlers.current.onParse(),
+    );
+    editor.onDidChangeCursorPosition((event) => {
+      const offset = editor.getModel()?.getOffsetAt(event.position);
+      if (offset !== undefined) handlers.current.onCursorOffset(offset);
+    });
+  }, []);
 
   // Error markers. Monaco owns the squiggle; the engine owns the position.
   useEffect(() => {
@@ -132,7 +152,8 @@ export function SqlEditor({
         ),
         options: {
           className: "chendb-span-highlight",
-          stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
+          stickiness:
+            monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges,
         },
       },
     ]);
@@ -143,13 +164,18 @@ export function SqlEditor({
 
   const status = () => {
     if (isPending) return "parsing…";
-    if (!result) return "⌘↵ to parse";
+    if (!result) return `${RUN_CHORD} to parse`;
     if (result.error) {
-      const kind = result.error.kind === "UnsupportedSqlError" ? "unsupported" : "error";
+      const kind =
+        result.error.kind === "UnsupportedSqlError" ? "unsupported" : "error";
       return `${kind} at line ${result.error.line}, column ${result.error.column}`;
     }
-    const plural = result.statements.length === 1 ? "statement" : "statements";
-    return `${result.statements.length} ${plural} · ${result.token_count} tokens · ${result.node_count} nodes · ${formatDuration(result.duration_ns)}`;
+    return [
+      plural(result.statements.length, "statement"),
+      plural(result.token_count, "token"),
+      plural(result.node_count, "node"),
+      formatDuration(result.duration_ns),
+    ].join(" · ");
   };
 
   return (
@@ -164,10 +190,12 @@ export function SqlEditor({
             aria-label="Load an example"
             value=""
             onChange={(event) => {
-              const example = EXAMPLES.find((e) => e.label === event.target.value);
+              const example = EXAMPLES.find(
+                (e) => e.label === event.target.value,
+              );
               if (example) onChange(example.sql);
             }}
-            className="surface-sunken max-w-40 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px]"
+            className="surface-sunken max-w-40 rounded border border-subtle px-1.5 py-0.5 text-dense"
           >
             <option value="">Examples…</option>
             {EXAMPLES.map((example) => (
@@ -200,14 +228,21 @@ export function SqlEditor({
             automaticLayout: true,
             tabSize: 2,
             padding: { top: 8, bottom: 8 },
-            // No IntelliSense: there is no binder yet, so any suggestion would
-            // be a guess. Milestone 4's catalog makes real completion possible.
+            // No completion list. It would have to come from the catalog, and
+            // the endpoint behind this panel is the purely syntactic one:
+            // /parse runs the lexer and parser and is handed no schema, so
+            // there are no column names here to offer. Completing from the
+            // token stream instead would suggest whatever the user last typed,
+            // which is worse than suggesting nothing.
             quickSuggestions: false,
             suggestOnTriggerCharacters: false,
             wordBasedSuggestions: "off",
             occurrencesHighlight: "off",
             overviewRulerLanes: 0,
-            scrollbar: { verticalScrollbarSize: 10, horizontalScrollbarSize: 10 },
+            scrollbar: {
+              verticalScrollbarSize: 10,
+              horizontalScrollbarSize: 10,
+            },
           }}
         />
       </div>
@@ -215,11 +250,15 @@ export function SqlEditor({
       {result?.error ? (
         <div
           role="alert"
-          className={`shrink-0 border-t px-3 py-1.5 font-mono text-[11px] ${
+          className={cn(
+            "shrink-0 border-t px-3 py-1.5 font-mono text-dense",
+            // Tint and foreground come from the shared tone table. The pair
+            // spelled out here was a shade lighter than every other amber and
+            // red in the app, and the red failed its contrast bar.
             result.error.kind === "UnsupportedSqlError"
-              ? "border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300"
-              : "border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-300"
-          }`}
+              ? `border-amber-500/30 ${BADGE_TONES.warn}`
+              : `border-red-500/30 ${BADGE_TONES.danger}`,
+          )}
         >
           <span className="font-sans font-semibold">{result.error.kind}</span>{" "}
           {result.error.message}

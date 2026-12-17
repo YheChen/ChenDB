@@ -31,7 +31,12 @@ const RESPONSE: PageListResponse = {
   total_bytes: 768,
   pages: [
     summary(),
-    summary({ page_id: 1, page_type: "SCHEMA", owner: "schema", file_offset: 256 }),
+    summary({
+      page_id: 1,
+      page_type: "SCHEMA",
+      owner: "schema",
+      file_offset: 256,
+    }),
     summary({
       page_id: 2,
       page_type: "HEAP",
@@ -57,6 +62,16 @@ function renderPanel(props: Partial<Parameters<typeof PageListPanel>[0]> = {}) {
         {...props}
       />
     </QueryClientProvider>,
+  );
+}
+
+function respondWith(pages: PageSummaryModel[]) {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ...RESPONSE, pages }), { status: 200 }),
+    ),
   );
 }
 
@@ -93,7 +108,9 @@ describe("PageListPanel", () => {
       }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: "Inspect page 0, META, owned by meta" }),
+      screen.getByRole("button", {
+        name: "Inspect page 0, META, owned by meta",
+      }),
     ).toBeInTheDocument();
   });
 
@@ -127,21 +144,63 @@ describe("PageListPanel", () => {
   });
 
   it("flags a page whose checksum does not verify", async () => {
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        async () =>
-          new Response(
-            JSON.stringify({
-              ...RESPONSE,
-              pages: [summary({ page_id: 0, checksum_valid: false })],
-            }),
-            { status: 200 },
-          ),
+    respondWith([summary({ page_id: 0, checksum_valid: false })]);
+    renderPanel();
+    expect(await screen.findByText("CRC")).toBeInTheDocument();
+  });
+
+  it("announces the failed checksum, which the red badge cannot", async () => {
+    // aria-label replaces the row's subtree rather than adding to it, so the
+    // CRC badge above is invisible to a screen reader. Corruption is the one
+    // state in this row worth interrupting someone for.
+    respondWith([summary({ page_id: 0, checksum_valid: false })]);
+    renderPanel();
+    expect(
+      await screen.findByRole("button", {
+        name: "Inspect page 0, META, owned by meta, checksum failed",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("says nothing about the checksum when it verifies", async () => {
+    renderPanel();
+    expect(
+      await screen.findByRole("button", {
+        name: "Inspect page 2, HEAP, owned by users",
+      }),
+    ).toBeInTheDocument();
+  });
+
+  it("stops drawing rows long before the file stops growing", async () => {
+    // The map has no server-side paging behind it and is invalidated on every
+    // write, so without a ceiling one INSERT rebuilds one button per page in
+    // the file.
+    respondWith(
+      Array.from({ length: 405 }, (_, index) =>
+        summary({ page_id: index, file_offset: index * 256 }),
       ),
     );
     renderPanel();
-    expect(await screen.findByText("CRC")).toBeInTheDocument();
+
+    expect(
+      await screen.findByText("…and 5 more pages not drawn."),
+    ).toBeInTheDocument();
+    expect(screen.getAllByRole("button")).toHaveLength(400);
+  });
+
+  it("counts a single undrawn page as one page", async () => {
+    // The ceiling is crossed one INSERT at a time, so the first time a reader
+    // ever sees this line it is about exactly one page.
+    respondWith(
+      Array.from({ length: 401 }, (_, index) =>
+        summary({ page_id: index, file_offset: index * 256 }),
+      ),
+    );
+    renderPanel();
+
+    expect(
+      await screen.findByText("…and 1 more page not drawn."),
+    ).toBeInTheDocument();
   });
 
   it("surfaces a dead engine instead of an empty list", async () => {

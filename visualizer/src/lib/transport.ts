@@ -36,25 +36,58 @@ const RECONNECT_BASE_MS = 500;
 const RECONNECT_MAX_MS = 10_000;
 
 export type ConnectionState =
-  | "idle"
-  | "connecting"
-  | "open"
-  | "closed"
-  | "reconnecting"
-  | "error";
+  "idle" | "connecting" | "open" | "closed" | "reconnecting" | "error";
 
 /** What the server pushes down the event stream.
  *
- * `hello` and `error` are part of the protocol and are deliberately not acted
- * on: the first is a greeting the UI already knows, and the second arrives
- * immediately before the server closes the socket, which the reconnect path
- * handles on its own.
+ * Nothing *in* `hello` or `error` is read: the first carries a greeting the UI
+ * already knows, and the second arrives immediately before the server closes
+ * the socket, which the reconnect path below handles on its own. Its arrival
+ * is used, though: `hello` is the handshake, and the backoff in `subscribe`
+ * resets on it rather than on a socket merely opening.
+ *
+ * Unlike every REST shape in `types/api.ts`, this union is hand-written: the
+ * generator reads the server's OpenAPI document and FastAPI does not describe
+ * WebSocket frames there, so `make types-check` does not cover this boundary.
+ * That is why {@link isServerMessage} exists and why `request`'s `as T` has no
+ * equivalent: one side of the wire is checked by a tool, the other is not.
  */
 type ServerMessage =
-  | { type: "hello"; database_id: string; last_seq: number; trace_level: string }
+  | {
+      type: "hello";
+      database_id: string;
+      last_seq: number;
+      trace_level: string;
+    }
   | { type: "events"; events: TraceRecordModel[] }
   | { type: "dropped"; count: number; total_dropped: number }
   | { type: "error"; error: string; message: string };
+
+/**
+ * Does this parsed frame look like something worth handing to the app?
+ *
+ * Deliberately shallow: it checks the discriminant and, for the two variants
+ * whose payload is actually read, that the payload has the shape the reader
+ * assumes. Individual trace records are not inspected, because a wrong field
+ * inside one renders as a blank cell while a non-array `events` reaches
+ * `push(...batch)` and throws inside a socket callback, which takes the stream
+ * down for the rest of the session.
+ */
+function isServerMessage(value: unknown): value is ServerMessage {
+  if (typeof value !== "object" || value === null) return false;
+  const frame = value as { type?: unknown; events?: unknown; count?: unknown };
+  switch (frame.type) {
+    case "events":
+      return Array.isArray(frame.events);
+    case "dropped":
+      return typeof frame.count === "number";
+    case "hello":
+    case "error":
+      return true;
+    default:
+      return false;
+  }
+}
 
 export type StreamHandlers = {
   onState: (state: ConnectionState) => void;
@@ -81,6 +114,19 @@ export class ApiRequestError extends Error {
     super(message);
     this.name = "ApiRequestError";
   }
+}
+
+/**
+ * Narrow an unknown error to the one this layer throws.
+ *
+ * `instanceof` alone is the usual spelling and is wrong here often enough to
+ * matter: a mutation's `error` arrives as `unknown`, and a call site that
+ * wants the `code` was writing its own `"code" in error` check to get at it,
+ * which happily accepts any object with a `code` property. The class already
+ * carries `status` and `code`; this is how to ask for them.
+ */
+export function isApiRequestError(error: unknown): error is ApiRequestError {
+  return error instanceof ApiRequestError;
 }
 
 type ErrorBody = {
@@ -142,8 +188,13 @@ export const httpTransport: Transport = {
     if (response.status === 204) return undefined as T;
 
     const text = await response.text();
-    const body = text ? JSON.parse(text) : undefined;
+    const body: unknown = text ? JSON.parse(text) : undefined;
     if (!response.ok) throw extractError(response.status, body);
+    // Unchecked on purpose, and the one cast here that is allowed to be: `T`
+    // comes from `types/api.ts`, which is generated from the server's own
+    // OpenAPI document and compared against it by `make types-check`, so a
+    // renamed field fails the build rather than arriving here. The event
+    // stream gets no such guarantee, which is why it gets a runtime guard.
     return body as T;
   },
 
@@ -161,19 +212,27 @@ export const httpTransport: Transport = {
 
       socket.onopen = () => {
         if (disposed) return;
-        attempt = 0;
         handlers.onState("open");
       };
 
       socket.onmessage = (raw) => {
         if (disposed) return;
-        let message: ServerMessage;
+        let message: unknown;
         try {
-          message = JSON.parse(raw.data as string) as ServerMessage;
+          message = JSON.parse(raw.data as string);
         } catch {
           return; // a malformed frame: ignore it rather than tear the stream down
         }
-        if (message.type === "events") handlers.onEvents(message.events);
+        if (!isServerMessage(message)) return;
+        // The handshake, and the only thing that counts as this attempt having
+        // worked. Resetting on `onopen` instead meant the backoff never
+        // engaged against a server that accepts the socket and then closes it,
+        // which is exactly what asking for a database that does not exist
+        // does: the router accepts, sends an `error` frame and closes with
+        // 4404, so every retry saw a fresh `attempt = 0` and the delay stayed
+        // at 500 ms forever.
+        if (message.type === "hello") attempt = 0;
+        else if (message.type === "events") handlers.onEvents(message.events);
         else if (message.type === "dropped") handlers.onDropped(message.count);
       };
 
@@ -184,7 +243,10 @@ export const httpTransport: Transport = {
       socket.onclose = () => {
         if (disposed) return;
         handlers.onState("closed");
-        const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** attempt);
+        const delay = Math.min(
+          RECONNECT_MAX_MS,
+          RECONNECT_BASE_MS * 2 ** attempt,
+        );
         attempt += 1;
         reconnectTimer = window.setTimeout(connect, delay);
       };

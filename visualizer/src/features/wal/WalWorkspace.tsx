@@ -21,7 +21,13 @@
  */
 
 import { useState } from "react";
-import { Button, ErrorNotice, Panel, Spinner } from "@/components/primitives";
+import {
+  Badge,
+  Button,
+  ErrorNotice,
+  Panel,
+  QueryState,
+} from "@/components/primitives";
 import {
   useCheckpoint,
   useCrash,
@@ -34,7 +40,7 @@ import {
   useWal,
 } from "@/hooks/useEngine";
 import { WAL_DEMOS } from "@/lib/demoSql";
-import { formatBytes, formatCount } from "@/lib/format";
+import { formatBytes, formatCount, plural } from "@/lib/format";
 import { RecoveryPanel } from "./RecoveryPanel";
 import { WalCounters, WalTable } from "./WalTable";
 
@@ -70,7 +76,10 @@ export function WalWorkspace({
         title="Write-ahead log"
         subtitle={
           wal.data
-            ? `${formatBytes(wal.data.size_bytes)} · ${formatCount(wal.data.total_records)} record(s)`
+            ? `${formatBytes(wal.data.size_bytes)} · ${plural(
+                wal.data.total_records,
+                "record",
+              )}`
             : undefined
         }
         actions={
@@ -118,64 +127,62 @@ export function WalWorkspace({
           </div>
         }
       >
-        {wal.isPending ? (
-          <Spinner label="Reading the log" />
-        ) : wal.isError ? (
-          <ErrorNotice error={wal.error} onRetry={() => void wal.refetch()} />
-        ) : (
-          <>
-            {durable ? null : (
-              // The crash really does replay the log. It is the loss of the
-              // buffer pool that recovery undoes, and that is genuine here.
-              // What an in-memory filesystem cannot demonstrate is a power
-              // cut, because there is nothing for fsync to reach. Saying so is
-              // the difference between a demonstration and a claim.
-              <p className="text-muted border-b border-[var(--border-subtle)] px-3 py-2 text-[11px]">
-                This build keeps its pages in memory, so <code>fsync</code> has
-                nowhere to write. The crash below is real (the buffer pool is
-                lost and recovery replays the log to get the rows back), but it
-                proves survival of a <em>process</em> death, not a power cut.
-                The <code>SIGKILL</code> tests in <code>tests/recovery/</code>{" "}
-                prove the other one.
-              </p>
-            )}
-            <WalCounters wal={wal.data} />
-            {armed ? (
-              <p className="border-t border-[var(--border-subtle)] px-3 py-2 text-[11px]">
-                This discards everything not yet committed: dirty pages are
-                dropped, no checkpoint runs, and the file is reopened as it
-                lies. Committed rows survive, because their commit records were
-                already on the disk. That difference is the demonstration.
-              </p>
-            ) : null}
-            {checkpoint.isError ? (
-              <div className="px-3 pb-3">
-                <ErrorNotice error={checkpoint.error} />
-              </div>
-            ) : null}
-            {crash.isError ? (
-              <div className="px-3 pb-3">
-                <ErrorNotice error={crash.error} />
-              </div>
-            ) : null}
-            {checkpoint.data ? (
-              <p className="text-muted border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[11px]">
-                {checkpoint.data.message}
-              </p>
-            ) : null}
-            {crash.data ? <CrashResult result={crash.data} /> : null}
-          </>
-        )}
+        <QueryState query={wal} loading="Reading the log">
+          {(log) => (
+            <>
+              {durable ? null : (
+                // The crash really does replay the log. It is the loss of the
+                // buffer pool that recovery undoes, and that is genuine here.
+                // What an in-memory filesystem cannot demonstrate is a power
+                // cut, because there is nothing for fsync to reach. Saying so is
+                // the difference between a demonstration and a claim.
+                <p className="text-muted border-b border-subtle px-3 py-2 text-dense">
+                  This build keeps its pages in memory, so <code>fsync</code>{" "}
+                  has nowhere to write. The crash below is real (the buffer pool
+                  is lost and recovery replays the log to get the rows back),
+                  but it proves survival of a <em>process</em> death, not a
+                  power cut. The <code>SIGKILL</code> tests in{" "}
+                  <code>tests/recovery/</code> prove the other one.
+                </p>
+              )}
+              <WalCounters wal={log} />
+              {armed ? (
+                <p className="border-t border-subtle px-3 py-2 text-dense">
+                  This discards everything not yet committed: dirty pages are
+                  dropped, no checkpoint runs, and the file is reopened as it
+                  lies. Committed rows survive, because their commit records
+                  were already on the disk. That difference is the
+                  demonstration.
+                </p>
+              ) : null}
+              {checkpoint.isError ? (
+                <div className="px-3 pb-3">
+                  <ErrorNotice error={checkpoint.error} />
+                </div>
+              ) : null}
+              {crash.isError ? (
+                <div className="px-3 pb-3">
+                  <ErrorNotice error={crash.error} />
+                </div>
+              ) : null}
+              {checkpoint.data ? (
+                <p className="text-muted border-t border-subtle px-3 py-2 font-mono text-dense">
+                  {checkpoint.data.message}
+                </p>
+              ) : null}
+              {crash.data ? <CrashResult result={crash.data} /> : null}
+            </>
+          )}
+        </QueryState>
       </Panel>
 
-      <Panel
-        className="shrink-0"
-        title="Try it"
-        subtitle={table?.name ?? "no table yet"}
-      >
+      {/* `subject`, not `subtitle`: this is the table's own name in the case
+          the database stores it, and the body already says what to do when
+          there is no table, so the old "no table yet" subtitle said it twice. */}
+      <Panel className="shrink-0" title="Try it" subject={table?.name}>
         <div className="space-y-2 p-3">
           {!table ? (
-            <p className="text-muted text-[11px]">
+            <p className="text-muted text-dense">
               Create a table and insert some rows first. There is nothing to
               lose, and therefore nothing to demonstrate, until then.
             </p>
@@ -185,7 +192,9 @@ export function WalWorkspace({
                 {WAL_DEMOS.map((demo) => (
                   <Button
                     key={demo.id}
-                    disabled={busy || (demo.requiresNoTransaction && inTransaction)}
+                    disabled={
+                      busy || (demo.requiresNoTransaction && inTransaction)
+                    }
                     title={demo.hint}
                     onClick={() => {
                       setNote(demo.note);
@@ -196,7 +205,11 @@ export function WalWorkspace({
                   </Button>
                 ))}
               </div>
-              {note ? <p className="text-muted text-[11px]">{note}</p> : null}
+              {note ? <p className="text-muted text-dense">{note}</p> : null}
+              {/* Both demonstrations here are meant to succeed, so a failure
+                  is a real one and gets the red banner. The transactions
+                  workspace deliberately does the opposite, because one of its
+                  demonstrations is a statement designed to be rejected. */}
               {run.isError ? <ErrorNotice error={run.error} /> : null}
             </>
           )}
@@ -204,13 +217,9 @@ export function WalWorkspace({
       </Panel>
 
       <Panel className="shrink-0" title="Last recovery">
-        {recovery.isPending ? (
-          <Spinner label="Reading the recovery report" />
-        ) : recovery.isError ? (
-          <ErrorNotice error={recovery.error} />
-        ) : (
-          <RecoveryPanel report={recovery.data} />
-        )}
+        <QueryState query={recovery} loading="Reading the recovery report">
+          {(report) => <RecoveryPanel report={report} />}
+        </QueryState>
       </Panel>
 
       <div className="min-h-[220px] flex-1">
@@ -223,13 +232,9 @@ export function WalWorkspace({
           }
           className="h-full"
         >
-          {wal.isPending ? (
-            <Spinner label="Reading the log" />
-          ) : wal.isError ? (
-            <ErrorNotice error={wal.error} />
-          ) : (
-            <WalTable wal={wal.data} onSelectPage={onSelectPage} />
-          )}
+          <QueryState query={wal} loading="Reading the log">
+            {(log) => <WalTable wal={log} onSelectPage={onSelectPage} />}
+          </QueryState>
         </Panel>
       </div>
     </div>
@@ -247,22 +252,26 @@ function CrashResult({
 }) {
   const tables = Object.keys(result.rows_before);
   return (
-    <div className="space-y-1 border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[11px]">
+    <div className="space-y-1 border-t border-subtle px-3 py-2 font-mono text-dense">
       <p>{result.message}</p>
       {tables.map((name) => {
         const before = result.rows_before[name] ?? 0;
         const after = result.rows_after[name] ?? 0;
+        const lost = before - after;
         return (
           <p key={name} className="text-muted">
-            {name}: {formatCount(before)} → {formatCount(after)}
-            {before === after ? (
-              <span className="pl-2 text-emerald-600 dark:text-emerald-400">
-                everything committed survived
-              </span>
+            {name}: {formatCount(before)} → {formatCount(after)}{" "}
+            {/* Badges rather than the two hand-written colour pairs that stood
+                here. A verdict is the short status phrase the badge tones are
+                measured for, and the pair being replaced was not measured:
+                emerald-600 reads 3.77:1 on the light surface, under the 4.5:1
+                this size needs. */}
+            {lost === 0 ? (
+              <Badge tone="ok">everything committed survived</Badge>
             ) : (
-              <span className="pl-2 text-red-600 dark:text-red-400">
-                {formatCount(before - after)} uncommitted row(s) rolled back
-              </span>
+              <Badge tone="danger">
+                {plural(lost, "uncommitted row")} rolled back
+              </Badge>
             )}
           </p>
         );

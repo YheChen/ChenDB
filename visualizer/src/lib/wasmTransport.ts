@@ -20,9 +20,19 @@
  * See `docs/milestone-14-transport.md` for the spike that established this
  * works, including the one thing that did not, FastAPI wanting a worker
  * thread, which `wasmBootstrap.py` patches out.
+ *
+ * **What green CI proves about this file, and what it does not.** Nothing here
+ * is unit-tested, and the boot sequence genuinely cannot be: it wants a real
+ * interpreter, a real IndexedDB and twelve megabytes of assets. CI checks that
+ * those assets were built and that the manifest's engine version matches the
+ * package, which proves they were copied, not that a tab boots. The failure
+ * this leaves open is a Pyodide or manifest layout change turning the
+ * browser-only build into a blank page while every check stays green, so
+ * changes in here are worth opening `npm run preview:wasm` for.
  */
 
 import type { PyodideInterface, loadPyodide as LoadPyodide } from "pyodide";
+import type { TraceRecordModel } from "@/types/api";
 import bootstrapSource from "./wasmBootstrap.py?raw";
 import {
   API_PREFIX,
@@ -44,7 +54,8 @@ const PACKAGES = ["fastapi", "pydantic"];
  * resolves against the importing module instead, which lands in `/assets/`
  * and 404s. Absolute-from-the-document is right in both cases.
  */
-const ASSET_BASE = new URL(import.meta.env.BASE_URL || "/", document.baseURI).href;
+const ASSET_BASE = new URL(import.meta.env.BASE_URL || "/", document.baseURI)
+  .href;
 
 /**
  * Names the two big assets, which carry their versions in their paths.
@@ -69,7 +80,11 @@ type EngineBundle = {
 
 type BootstrapModule = {
   start: () => Promise<string>;
-  handle: (method: string, path: string, body: string | null) => Promise<string>;
+  handle: (
+    method: string,
+    path: string,
+    body: string | null,
+  ) => Promise<string>;
   subscribe: (databaseId: string, emit: (record: string) => void) => void;
   unsubscribe: (databaseId: string) => void;
   /** The on-disk format version this build writes. */
@@ -79,6 +94,27 @@ type BootstrapModule = {
   /** Flush every open handle, so the filesystem is current before a sync. */
   close: () => void;
 };
+
+/**
+ * Emscripten's filesystem, as far as this module uses it.
+ *
+ * Pyodide types `FS` as `any`, so every call through it is unchecked: a
+ * mistyped path or a dropped argument surfaces as a boot failure in somebody
+ * else's browser console rather than as a build error. These five members are
+ * the whole surface this file touches, written down once. `syncfs` reports
+ * through a callback rather than a promise, and Emscripten passes an `Error`
+ * or null, which is what lets the wrappers below reject with it directly.
+ */
+type EmscriptenFS = {
+  mkdirTree: (path: string) => void;
+  writeFile: (path: string, data: string) => void;
+  mount: (type: unknown, options: object, path: string) => void;
+  filesystems: { IDBFS: unknown };
+  syncfs: (populate: boolean, callback: (error: Error | null) => void) => void;
+};
+
+const fsOf = (pyodide: PyodideInterface): EmscriptenFS =>
+  pyodide.FS as EmscriptenFS;
 
 /**
  * Where IndexedDB backs the filesystem, and the name of that database.
@@ -110,13 +146,17 @@ export async function createWasmTransport(
   const pyodideIndexUrl = `${ASSET_BASE}${manifest.pyodide}`;
 
   step(0.05, "Fetching a Python interpreter…");
-  const pyodide = await (await loadRuntime(pyodideIndexUrl))({
+  const pyodide = await (
+    await loadRuntime(pyodideIndexUrl)
+  )({
     indexURL: pyodideIndexUrl,
   });
 
   step(0.55, "Loading FastAPI and Pydantic…");
   await pyodide.loadPackage("micropip");
-  const micropip = pyodide.pyimport("micropip");
+  const micropip = pyodide.pyimport("micropip") as {
+    install: (packages: string[]) => Promise<void>;
+  };
   await micropip.install(PACKAGES);
 
   step(0.75, "Looking for anything you saved…");
@@ -162,7 +202,7 @@ export async function createWasmTransport(
   step(1, banner);
   const transport = makeTransport(bootstrap, pyodide);
   // The filesystem, for anyone debugging what did or did not persist.
-  Object.assign(transport, { FS: pyodide.FS });
+  Object.assign(transport, { FS: fsOf(pyodide) });
   return transport;
 }
 
@@ -178,12 +218,7 @@ export async function createWasmTransport(
  * app opens anything.
  */
 async function mountPersistent(pyodide: PyodideInterface): Promise<void> {
-  const FS = pyodide.FS as unknown as {
-    mkdirTree: (path: string) => void;
-    mount: (type: unknown, options: object, path: string) => void;
-    filesystems: { IDBFS: unknown };
-    syncfs: (populate: boolean, callback: (error: unknown) => void) => void;
-  };
+  const FS = fsOf(pyodide);
   FS.mkdirTree(WORKSPACE);
   FS.mount(FS.filesystems.IDBFS, {}, WORKSPACE);
   await new Promise<void>((resolve, reject) => {
@@ -205,9 +240,7 @@ async function persist(
   bootstrap: BootstrapModule,
 ): Promise<void> {
   bootstrap.close();
-  const FS = pyodide.FS as unknown as {
-    syncfs: (populate: boolean, callback: (error: unknown) => void) => void;
-  };
+  const FS = fsOf(pyodide);
   await new Promise<void>((resolve, reject) => {
     FS.syncfs(false, (error) => (error ? reject(error) : resolve()));
   });
@@ -255,7 +288,9 @@ export async function clearStoredData(): Promise<void> {
  * asset. Types still come from the package, and are erased.
  */
 async function loadRuntime(indexUrl: string): Promise<typeof LoadPyodide> {
-  const module = (await import(/* @vite-ignore */ `${indexUrl}pyodide.mjs`)) as {
+  const module = (await import(
+    /* @vite-ignore */ `${indexUrl}pyodide.mjs`
+  )) as {
     loadPyodide: typeof LoadPyodide;
   };
   return module.loadPyodide;
@@ -279,7 +314,9 @@ async function fetchManifest(): Promise<Manifest> {
 async function fetchEngineBundle(url: string): Promise<EngineBundle> {
   const response = await fetch(url);
   if (!response.ok) {
-    throw new Error(`the engine bundle is missing (${response.status}) at ${url}`);
+    throw new Error(
+      `the engine bundle is missing (${response.status}) at ${url}`,
+    );
   }
   return (await response.json()) as EngineBundle;
 }
@@ -293,15 +330,16 @@ async function fetchEngineBundle(url: string): Promise<EngineBundle> {
  * from a browser console.
  */
 function writeSources(pyodide: PyodideInterface, bundle: EngineBundle): void {
+  const FS = fsOf(pyodide);
   const seen = new Set<string>();
   for (const [relative, source] of Object.entries(bundle.files)) {
     const path = `/app/${relative}`;
     const parent = path.slice(0, path.lastIndexOf("/"));
     if (!seen.has(parent)) {
-      pyodide.FS.mkdirTree(parent);
+      FS.mkdirTree(parent);
       seen.add(parent);
     }
-    pyodide.FS.writeFile(path, source);
+    FS.writeFile(path, source);
   }
 }
 
@@ -319,14 +357,6 @@ function makeTransport(
   let inFlight: Promise<void> = Promise.resolve();
   let failures = 0;
 
-  /**
-   * Store the filesystem soon, coalescing a burst of writes into one sync.
-   *
-   * Not after every request: a `syncfs` per `INSERT` would make a twenty-row
-   * demo twenty IndexedDB transactions. Not on a long timer either, the window
-   * between the last write and the flush is data a visitor can lose by closing
-   * the tab, so it is a few hundred milliseconds rather than a few seconds.
-   */
   /**
    * Persist, and *say so* if it fails.
    *
@@ -352,6 +382,14 @@ function makeTransport(
     return inFlight;
   };
 
+  /**
+   * Store the filesystem soon, coalescing a burst of writes into one sync.
+   *
+   * Not after every request: a `syncfs` per `INSERT` would make a twenty-row
+   * demo twenty IndexedDB transactions. Not on a long timer either, the window
+   * between the last write and the flush is data a visitor can lose by closing
+   * the tab, so it is a few hundred milliseconds rather than a few seconds.
+   */
   const schedulePersist = () => {
     if (timer !== undefined) window.clearTimeout(timer);
     timer = window.setTimeout(() => {
@@ -417,7 +455,13 @@ function makeTransport(
       // HTTP transport keeps its backoff and this one has none.
       handlers.onState("open");
       bootstrap.subscribe(databaseId, (record) => {
-        handlers.onEvents([JSON.parse(record)]);
+        // `JSON.parse` returns `any`, so without this the untyped result
+        // satisfied `TraceRecordModel[]` with nothing in the source to grep
+        // for: the one unchecked boundary in the tree that looked checked.
+        // It stays an assertion rather than a guard because the producer is
+        // the engine's own serialiser running in this process, which is a
+        // narrower trust assumption than the HTTP stream can make.
+        handlers.onEvents([JSON.parse(record) as TraceRecordModel]);
       });
       return () => {
         handlers.onState("idle");

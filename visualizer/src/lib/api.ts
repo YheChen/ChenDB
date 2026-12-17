@@ -52,6 +52,7 @@ export {
   API_VERSION,
   ApiRequestError,
   eventStreamUrl,
+  isApiRequestError,
   type ConnectionState,
   type Transport,
 } from "./transport";

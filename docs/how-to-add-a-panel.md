@@ -57,8 +57,12 @@ only can if the file is generated.
 
 ```ts
 getIndex: (id: string, name: string) =>
-  request<BTreeModel>(`/databases/${id}/indexes/${name}`),
+  request<IndexDetail>(`/databases/${id}/indexes/${name}`),
 ```
+
+The response type comes from `src/types/api.ts` and nowhere else. If the name
+you want is not in there, the Pydantic model is not in the OpenAPI document
+yet, and step 2 is where to fix that.
 
 `visualizer/src/hooks/useEngine.ts`: and add the key to
 `invalidateDatabase()` if a write changes it:
@@ -76,40 +80,79 @@ export function useIndex(id: string | null, name: string | null) {
 ## 4. Build the panel
 
 One directory under `visualizer/src/features/`. Use `Panel` from
-`components/primitives` so the chrome matches, and handle all four states,
-loading, error, empty, and populated. An empty state should say what to do
-next, not just "no data".
+`components/primitives` so the chrome matches, and `QueryState` for the four
+states, loading, error, empty and populated. Do not hand-write that ladder: it
+was written out about twenty times and had already drifted, so one failed query
+rendered as an error in the counters panel and as an empty state reading
+"Unavailable" in the frames panel directly below it.
 
 ```tsx
 export function IndexPanel({ databaseId, indexName }: Props) {
   const query = useIndex(databaseId, indexName);
   return (
     <Panel title="B+ tree" subtitle={indexName ?? undefined} className="h-full">
-      {!indexName ? <EmptyState title="No index selected" hint="…" />
-        : query.isPending ? <Spinner label="Reading index" />
-        : query.isError ? <ErrorNotice error={query.error} onRetry={query.refetch} />
-        : <TreeView tree={query.data} />}
+      <QueryState
+        query={query}
+        loading="Reading index"
+        empty={{
+          when: (index) => index.tree.nodes.length === 0,
+          title: "The index is empty",
+          hint: "Insert a row and it appears here.",
+        }}
+      >
+        {(index) => <TreeView tree={index.tree} />}
+      </QueryState>
     </Panel>
   );
 }
 ```
+
+`loading` names what is being read, because "Loading" on six panels at once
+says nothing about which one is slow. An empty state says what to do next, not
+just "no data". `QueryState` wires retry from the query itself, which is the
+other thing half the hand-written copies forgot.
+
+Four more primitives exist so that panels do not grow private copies, which is
+what happened the first time:
+
+- **`Badge`** with a `tone` from `BADGE_TONES`, never a colour class. The tones
+  are meanings, not hues, and the page-type ones are aliases of the meanings
+  they share a colour with, so `toneForPageType()` and a hand-picked `ok` cannot
+  disagree. Size is a prop; it cannot travel in `className`.
+- **`Field`** for a label/value pair in a metadata grid. Five features had grown
+  a private `Stat` or `Counter` that was this with another name.
+- **`TabList`** and `tabPanelProps` for anything with tabs. Three places
+  declared `role="tab"` and implemented none of what the role promises; this
+  one carries the arrow keys, the roving tab stop and the panel wiring.
+- **`readStored` / `writeStored` / `readOneOf`** from `src/lib/storage.ts` for
+  anything remembered across reloads, with the key declared in `STORAGE_KEYS`.
+  There were five hand-copied localStorage wrappers and they had already
+  drifted on what to do with an empty string. Never cast a stored value to a
+  union: `readOneOf` is what checks it, because localStorage is editable by
+  hand and a renamed workspace outlives the rename.
 
 ## 5. Mount it behind the flag
 
 In `visualizer/src/pages/ExplorerPage.tsx`:
 
 ```tsx
-const health = useHealth();
+const hasIndexes = useFeature("indexes");
 ...
-{health.data?.features.indexes ? <IndexPanel … /> : null}
+{hasIndexes ? <IndexPanel … /> : null}
 ```
+
+`useFeature`, not `useHealth().data?.features.indexes`. It defaults to
+*present*, so a panel is hidden only once `/health` has said the feature is
+missing, not during the moment the request is in flight. Reading the flag
+directly makes every panel flicker off and back on at load, which is the bug
+the hook exists to prevent.
 
 Hidden, not disabled. A greyed-out control for something that does not exist is
 worse than no control.
 
 ## 6. Test it
 
-`visualizer/src/features/index/IndexPanel.test.tsx`: stub `fetch`, render, and
+`visualizer/src/features/indexes/IndexPanel.test.tsx`: stub `fetch`, render, and
 assert on what a user can perceive: roles, accessible names, visible text.
 Every interactive element needs an accessible name; a row whose content is
 entirely visual (a badge, a bar, a number) needs an explicit `aria-label`.
@@ -176,8 +219,8 @@ Milestone 3)"`, `"There is no buffer pool yet"`, `"No index exists until
 Milestone 5"`. Every one a confident statement of fact about an engine that had
 done that thing for eight milestones or more.
 
-`src/test/uiText.test.ts` now reads every `.ts`/`.tsx` under `src/`, strips
-comments, and fails on text that defers to a milestone:
+`src/test/uiText.test.ts` reads every `.ts`/`.tsx` under `src/`, strips
+comments, and fails on a string that names a numbered milestone:
 
 ```
 src/features/pages/PageInspector.tsx:128
@@ -194,8 +237,11 @@ So:
 
 - **Describe what it does, not what it lacks.** "A hit served from the buffer
   pool costs about a third of a miss" instead of "there is no buffer pool yet".
-- **A past reference is fine**: the transactions demo says "Before Milestone 8
-  they would have stayed", which is the point of it.
+- **Never name a numbered milestone, in any tense.** The rule used to allow a
+  past-tense reference and the transactions demo had one, on purpose, which is
+  how the door stayed open to the phrasings above. A milestone number means
+  nothing to somebody using the explorer either way: say what the thing does,
+  or say what used to happen without dating it.
 - **For something genuinely unbuilt, use the feature flag**, not prose. `/health`
   reports what exists and the UI hides the rest; see `useFeature` and the WASM
   build's `execution_stepping`.

@@ -17,7 +17,7 @@
  * is usually on screen is a chain rather than a loop.
  */
 
-import { Badge, EmptyState } from "@/components/primitives";
+import { Badge, EmptyState, Field } from "@/components/primitives";
 import { formatCount } from "@/lib/format";
 import type { LockTableResponse } from "@/types/api";
 
@@ -33,23 +33,39 @@ export function LockTable({ locks }: { locks: LockTableResponse }) {
 
   return (
     <div className="min-h-0 overflow-auto">
-      <table className="w-full border-collapse font-mono text-[11px]">
-        <thead className="bg-[var(--surface-sunken)] sticky top-0">
+      <table className="w-full border-collapse font-mono text-dense">
+        <caption className="sr-only">
+          Rows locked right now, which transaction holds each one, and which
+          transactions are waiting for it.
+        </caption>
+        <thead className="sticky top-0 bg-surface-sunken">
           <tr className="text-muted text-left">
-            <th className="px-2 py-1 font-medium">Resource</th>
-            <th className="px-2 py-1 font-medium">Held by</th>
-            <th className="px-2 py-1 font-medium">Waiting</th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              Resource
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              Held by
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              Waiting
+            </th>
           </tr>
         </thead>
         <tbody>
           {locks.entries.map((entry) => (
-            <tr
-              key={entry.resource}
-              className="border-t border-[var(--border-subtle)]"
-            >
-              <td className="px-2 py-1" title="table : page . slot, one row">
+            <tr key={entry.resource} className="border-t border-subtle">
+              {/*
+                The resource identifies the row, so it is the row's header
+                cell. That is also what lets a screen reader announce "users:
+                4.1, held by" instead of reading three bare values.
+              */}
+              <th
+                scope="row"
+                className="px-2 py-1 text-left font-normal"
+                title="table : page . slot, one row"
+              >
                 {entry.resource}
-              </td>
+              </th>
               <td className="px-2 py-1">
                 {Object.entries(entry.holders).map(([txn, mode]) => (
                   <Badge
@@ -63,7 +79,9 @@ export function LockTable({ locks }: { locks: LockTableResponse }) {
               </td>
               <td className="px-2 py-1">
                 {entry.waiters.length === 0 ? (
-                  <span className="text-muted">—</span>
+                  <span className="text-muted" title="Nobody is waiting">
+                    —
+                  </span>
                 ) : (
                   entry.waiters.map((txn) => (
                     <Badge key={txn} tone="accent" className="mr-1">
@@ -78,11 +96,23 @@ export function LockTable({ locks }: { locks: LockTableResponse }) {
       </table>
 
       {locks.wait_for.length > 0 ? (
-        <div className="border-t border-[var(--border-subtle)] px-2 py-1.5 font-mono text-[11px]">
+        <div className="border-t border-subtle px-2 py-1.5 font-mono text-dense">
           <span className="text-muted">wait-for </span>
           {locks.wait_for.map((edge) => (
             <span key={edge.waiter} className="mr-3">
-              #{edge.waiter} ▶ {edge.blockers.map((b) => `#${b}`).join(", ")}
+              #{edge.waiter}
+              {/*
+                The arrow was carrying the whole relation on its own. Read
+                aloud, "#9 ▶ #7" is two numbers, and with three edges on the
+                line they run together into one list of numbers with nothing
+                saying which of them is stuck behind which. The glyph stays,
+                because a cycle is legible at a glance as arrows and not as
+                prose; it is hidden from assistive technology and the same
+                sentence is spelled beside it.
+              */}
+              <span aria-hidden> ▶ </span>
+              <span className="sr-only"> waits for </span>
+              {edge.blockers.map((b) => `#${b}`).join(", ")}
             </span>
           ))}
         </div>
@@ -93,43 +123,26 @@ export function LockTable({ locks }: { locks: LockTableResponse }) {
 
 export function LockCounters({ locks }: { locks: LockTableResponse }) {
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 p-3 font-mono text-[11px] sm:grid-cols-5">
-      <Stat label="granted" value={formatCount(locks.stats.granted)} />
-      <Stat
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 p-3 sm:grid-cols-5">
+      <Field label="granted" value={formatCount(locks.stats.granted)} />
+      <Field
         label="waits"
         value={formatCount(locks.stats.waits)}
-        hint="Requests that had to block. Against 'granted' this is how much contention there actually is, rather than how much the design permits."
+        title="Requests that had to block. Against 'granted' this is how much contention there actually is, rather than how much the design permits."
       />
-      <Stat
+      <Field
         label="deadlocks"
         value={formatCount(locks.stats.deadlocks)}
-        hint="Cycles found in the wait-for graph. Each one cost the youngest transaction in it a rollback."
+        title="Cycles found in the wait-for graph. Each one cost the youngest transaction in it a rollback."
       />
-      <Stat label="timeouts" value={formatCount(locks.stats.timeouts)} />
-      <Stat
+      <Field label="timeouts" value={formatCount(locks.stats.timeouts)} />
+      <Field
         label="readers blocked"
-        value={String(locks.readers_blocked)}
-        hint="Always zero, and shown so the zero is visible. Under MVCC a reader takes no lock, so nothing could block one."
+        // Optional on the wire, and `String(undefined)` is the string
+        // "undefined", which is what this printed before.
+        value={formatCount(locks.readers_blocked ?? 0)}
+        title="Always zero, and shown so the zero is visible. Under MVCC a reader takes no lock, so nothing could block one."
       />
     </dl>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div title={hint}>
-      <dt className="text-muted text-[10px] tracking-wide uppercase">
-        {label}
-      </dt>
-      <dd className="tabular-nums">{value}</dd>
-    </div>
   );
 }

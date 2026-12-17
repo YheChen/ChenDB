@@ -8,10 +8,10 @@
  *   │                      │  Results                          │
  *   └──────────────────────┴───────────────────────────────────┘
  *
- * One editor drives two modes. ⌘↵ runs the statement normally and shows the plan
- * with its final statistics. "Start stepping" runs the same statement on an
- * engine thread that genuinely blocks between operations, and the plan tree then
- * highlights whichever operator the engine is sitting in.
+ * One editor drives two modes. The run chord runs the statement normally and
+ * shows the plan with its final statistics. "Start stepping" runs the same
+ * statement on an engine thread that genuinely blocks between operations, and
+ * the plan tree then highlights whichever operator the engine is sitting in.
  */
 
 import { useCallback, useEffect, useState } from "react";
@@ -21,13 +21,13 @@ import { Panel } from "@/components/primitives";
 import { useFeature, useRunQuery } from "@/hooks/useEngine";
 import { api, type ResumeModeName } from "@/lib/api";
 import { EXECUTION_INITIAL_SQL } from "@/lib/demoSql";
+import { STORAGE_KEYS, readStored, writeStored } from "@/lib/storage";
 import { SqlEditor } from "@/features/sql/SqlEditor";
+import { RUN_CHORD } from "@/features/sql/runChord";
 import type { ExecutionDetail, QueryResultModel } from "@/types/api";
 import { AlternativesPanel, PlanTree } from "./PlanTree";
 import { ResultsPanel } from "./ResultsPanel";
 import { StepControls } from "./StepControls";
-
-const STORAGE_KEY = "chendb.query";
 
 export function ExecutionWorkspace({
   databaseId,
@@ -38,21 +38,22 @@ export function ExecutionWorkspace({
   theme: "light" | "dark";
   onSelectPage?: (pageId: number) => void;
 }) {
-  const [sql, setSql] = useState<string>(() => {
-    try {
-      return localStorage.getItem(STORAGE_KEY) ?? EXECUTION_INITIAL_SQL;
-    } catch {
-      return EXECUTION_INITIAL_SQL;
-    }
-  });
+  // This buffer is deliberately not the SQL workspace's: the same person uses
+  // the two for different things, and sharing one would overwrite whichever
+  // they were not looking at.
+  const [sql, setSql] = useState<string>(
+    () => readStored(STORAGE_KEYS.query) ?? EXECUTION_INITIAL_SQL,
+  );
   const [results, setResults] = useState<QueryResultModel[] | undefined>();
   const [execution, setExecution] = useState<ExecutionDetail | null>(null);
 
   const run = useRunQuery(databaseId);
+  const { mutate: runQuery } = run;
   const stepAvailable = useFeature("execution_stepping");
 
   const start = useMutation({
-    mutationFn: (statement: string) => api.startSteppedQuery(databaseId, statement),
+    mutationFn: (statement: string) =>
+      api.startSteppedQuery(databaseId, statement),
     onSuccess: setExecution,
   });
   const resume = useMutation({
@@ -70,11 +71,7 @@ export function ExecutionWorkspace({
   });
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEY, sql);
-    } catch {
-      // Storage may be unavailable; the editor still works this session.
-    }
+    writeStored(STORAGE_KEYS.query, sql);
   }, [sql]);
 
   // Switching database invalidates any execution: it belongs to the old one.
@@ -83,9 +80,14 @@ export function ExecutionWorkspace({
     setResults(undefined);
   }, [databaseId]);
 
+  // `mutate`, not the whole mutation: TanStack hands back a fresh result object
+  // on every state change, so `[run, sql]` rebuilt this callback on each render
+  // of a running query while reading as though it tracked only the statement.
+  // Nothing downstream noticed, because `SqlEditor` reaches its handlers
+  // through a ref that it refreshes anyway, but the list was not true.
   const onRun = useCallback(() => {
-    run.mutate({ sql }, { onSuccess: setResults });
-  }, [run, sql]);
+    runQuery({ sql }, { onSuccess: setResults });
+  }, [runQuery, sql]);
 
   // Step mode runs exactly one statement. Send the last one in the editor, which
   // is the one someone iterating on a query is working on.
@@ -93,7 +95,10 @@ export function ExecutionWorkspace({
     const statements = sql
       .split(";")
       .map((part) => part.trim())
-      .filter((part) => part && !part.split("\n").every((l) => l.trim().startsWith("--")));
+      .filter(
+        (part) =>
+          part && !part.split("\n").every((l) => l.trim().startsWith("--")),
+      );
     return statements.at(-1) ?? sql;
   }, [sql]);
 
@@ -119,7 +124,7 @@ export function ExecutionWorkspace({
             theme={theme}
             highlight={null}
             onCursorOffset={() => undefined}
-            runLabel="Run ⌘↵"
+            runLabel={`Run ${RUN_CHORD}`}
             title="SQL"
           />
         </div>
@@ -167,8 +172,8 @@ export function ExecutionWorkspace({
                       activeOperatorId={execution?.pause_operator_id ?? null}
                     />
                     {activePlan && activePlan.alternatives.length > 0 ? (
-                      <div className="mt-2 border-t border-[var(--border-subtle)]">
-                        <p className="text-muted px-3 pt-2 text-[10px] tracking-wide uppercase">
+                      <div className="mt-2 border-t border-subtle">
+                        <p className="text-muted px-3 pt-2 text-label tracking-wide uppercase">
                           what the planner considered
                         </p>
                         <AlternativesPanel plan={activePlan} />
@@ -181,9 +186,7 @@ export function ExecutionWorkspace({
             second={
               <div className="min-h-0 w-full pt-1">
                 <ResultsPanel
-                  results={
-                    execution?.result ? [execution.result] : results
-                  }
+                  results={execution?.result ? [execution.result] : results}
                   isPending={run.isPending}
                   error={run.error}
                   onSelectPage={onSelectPage}

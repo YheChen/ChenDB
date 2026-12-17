@@ -23,25 +23,30 @@
 import { useState } from "react";
 import {
   Button,
-  EmptyState,
   ErrorNotice,
   Panel,
-  Spinner,
+  QueryState,
 } from "@/components/primitives";
 import { useBufferPool, useCatalog, useRunQuery } from "@/hooks/useEngine";
 import { WORKLOADS } from "@/lib/demoSql";
+import { formatPercent } from "@/lib/format";
 import { FrameGrid, PoolCounters } from "./FrameGrid";
 
 export function BufferWorkspace({
   databaseId,
+  selectedPageId,
   onSelectPage,
 }: {
   databaseId: string;
+  /** The page the inspector is on, so the frame holding it can be marked. */
+  selectedPageId?: number | null;
   onSelectPage?: (pageId: number) => void;
 }) {
   const [live, setLive] = useState(true);
   const [note, setNote] = useState<string | null>(null);
-  const pool = useBufferPool(databaseId, { refetchInterval: live ? 800 : false });
+  const pool = useBufferPool(databaseId, {
+    refetchInterval: live ? 800 : false,
+  });
   const catalog = useCatalog(databaseId);
   const run = useRunQuery(databaseId);
 
@@ -54,7 +59,10 @@ export function BufferWorkspace({
         subtitle={
           pool.data
             ? `${pool.data.resident}/${pool.data.capacity} frames · ` +
-              `${(pool.data.stats.hit_rate * 100).toFixed(0)}% hit rate`
+              // Through the shared helper rather than a local toFixed, which
+              // is what let this read 94% while the counter inside this very
+              // panel read 93.8%: one field, two precisions, both on screen.
+              `${formatPercent(pool.data.stats.hit_rate)} hit rate`
             : undefined
         }
         actions={
@@ -63,19 +71,15 @@ export function BufferWorkspace({
           </Button>
         }
       >
-        {pool.isPending ? (
-          <Spinner label="Reading the pool" />
-        ) : pool.isError ? (
-          <ErrorNotice error={pool.error} onRetry={() => void pool.refetch()} />
-        ) : (
-          <PoolCounters pool={pool.data} />
-        )}
+        <QueryState query={pool} loading="Reading the pool">
+          {(data) => <PoolCounters pool={data} />}
+        </QueryState>
       </Panel>
 
-      <Panel title="Workloads" subtitle={table ?? "no table to read"}>
+      <Panel title="Workloads" subject={table ?? undefined}>
         <div className="space-y-2 p-3">
           {!table ? (
-            <p className="text-muted text-[11px]">
+            <p className="text-muted text-dense">
               Create a table and insert some rows first. The pool has nothing to
               cache until the engine reads something.
             </p>
@@ -96,7 +100,7 @@ export function BufferWorkspace({
                   </Button>
                 ))}
               </div>
-              {note ? <p className="text-muted text-[11px]">{note}</p> : null}
+              {note ? <p className="text-muted text-dense">{note}</p> : null}
               {run.isError ? <ErrorNotice error={run.error} /> : null}
             </>
           )}
@@ -113,13 +117,29 @@ export function BufferWorkspace({
           }
           className="h-full"
         >
-          {pool.isPending ? (
-            <Spinner label="Reading the pool" />
-          ) : pool.isError ? (
-            <EmptyState title="Unavailable" hint="The pool could not be read." />
-          ) : (
-            <FrameGrid pool={pool.data} onSelectPage={onSelectPage} />
-          )}
+          {/*
+            This panel used to answer a failed `pool` fetch with an EmptyState
+            reading "Unavailable" while the panel fifty lines above answered the
+            same failure of the same query with an ErrorNotice. A failure is not
+            an absence: the engine's message and a retry are what the reader
+            needs, so both go through QueryState and both now say so.
+          */}
+          <QueryState query={pool} loading="Reading the pool">
+            {(data) => (
+              // The selected page reaches the grid from the page root, which
+              // it did not before: `FrameGrid` has always taken the prop and
+              // nothing ever passed it, so the ring marking "this frame holds
+              // the page you are inspecting" never once rendered. It is the
+              // only thing tying the grid back to the inspector, and it is
+              // needed because frames are drawn in frame order, which is not
+              // page order and changes under you while the pool is polled.
+              <FrameGrid
+                pool={data}
+                selectedPageId={selectedPageId}
+                onSelectPage={onSelectPage}
+              />
+            )}
+          </QueryState>
         </Panel>
       </div>
     </div>

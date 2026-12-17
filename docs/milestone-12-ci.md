@@ -177,7 +177,7 @@ which would mean a feature was announced before it existed.
 make ci
 ```
 
-Runs lint, typecheck, both test suites and every example, in CI's order.
+Runs everything the three CI jobs run.
 
 ```bash
 make demo-sql
@@ -191,8 +191,9 @@ Prints every statement the explorer's buttons will produce.
 
 - **No coverage gate.** `make coverage` exists and nothing enforces a number.
   A threshold invites tests written to move it.
-- **No frontend formatter.** The Python side has `ruff format --check`; the
-  TypeScript has nothing equivalent wired up.
+- ~~**No frontend formatter.**~~ Closed since. ESLint and Prettier now run
+  over the visualizer in the same job as `tsc`, and `make ci` runs both Vite
+  builds, which it used to leave out while claiming to leave out nothing.
 - **No matrix.** One Python and one Node version. The engine claims 3.13+ and
   only 3.13 is tested.
 - **No caching of the venv**, only of pip's downloads, so the Python job

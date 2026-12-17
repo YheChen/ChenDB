@@ -23,7 +23,13 @@
 
 import { useState } from "react";
 import { SplitPane } from "@/components/SplitPane";
-import { Button, ErrorNotice, Panel, Spinner } from "@/components/primitives";
+import {
+  Button,
+  ErrorNotice,
+  Field,
+  Panel,
+  QueryState,
+} from "@/components/primitives";
 import {
   useCatalog,
   useRunQuery,
@@ -33,7 +39,7 @@ import {
 } from "@/hooks/useEngine";
 import { TRANSACTION_DEMOS } from "@/lib/demoSql";
 import type { TransactionModel } from "@/types/api";
-import { formatBytes, formatCount } from "@/lib/format";
+import { formatBytes, formatCount, plural } from "@/lib/format";
 import { TransactionTimeline } from "./TransactionTimeline";
 import { UndoLogPanel } from "./UndoLogPanel";
 
@@ -118,38 +124,36 @@ export function TransactionWorkspace({
           </div>
         }
       >
-        {transactions.isPending ? (
-          <Spinner label="Reading the transaction state" />
-        ) : transactions.isError ? (
-          <ErrorNotice
-            error={transactions.error}
-            onRetry={() => void transactions.refetch()}
-          />
-        ) : (
-          <div className="space-y-2 p-3">
-            <Summary
-              active={active}
-              failed={failed}
-              undoBytes={state?.undo_bytes ?? 0}
-            />
-            {act.isError ? <ErrorNotice error={act.error} /> : null}
-            {act.data ? (
-              <p className="text-muted font-mono text-[11px]">
-                {act.data.message}
-              </p>
-            ) : null}
-          </div>
-        )}
+        <QueryState
+          query={transactions}
+          loading="Reading the transaction state"
+        >
+          {(list) => (
+            <div className="space-y-2 p-3">
+              <Summary
+                active={list.active}
+                failed={list.is_failed}
+                undoBytes={list.undo_bytes}
+              />
+              {act.isError ? <ErrorNotice error={act.error} /> : null}
+              {act.data ? (
+                <p className="text-muted font-mono text-dense">
+                  {act.data.message}
+                </p>
+              ) : null}
+            </div>
+          )}
+        </QueryState>
       </Panel>
 
-      <Panel
-        className="shrink-0"
-        title="Try it"
-        subtitle={table?.name ?? "no table to write to"}
-      >
+      {/* The table's own name, not folded into the subtitle: `subject` is
+          where an identifier goes, and the body below already says what to do
+          when there is no table, so a "no table to write to" subtitle only
+          repeated it in fewer words. */}
+      <Panel className="shrink-0" title="Try it" subject={table?.name}>
         <div className="space-y-2 p-3">
           {!table ? (
-            <p className="text-muted text-[11px]">
+            <p className="text-muted text-dense">
               Create a table first. Atomicity is only visible when there is
               something to leave behind.
             </p>
@@ -173,14 +177,16 @@ export function TransactionWorkspace({
                   );
                 })}
               </div>
-              {note ? <p className="text-muted text-[11px]">{note}</p> : null}
+              {note ? <p className="text-muted text-dense">{note}</p> : null}
               {run.isError ? (
                 // Deliberately not an ErrorNotice. The statement failing is the
                 // demonstration *working*, and a red "something went wrong"
                 // banner would read as the explorer breaking.
-                <p className="rounded border border-[var(--border-subtle)] bg-[var(--surface-sunken)] px-2 py-1.5 font-mono text-[11px]">
-                  <span className="text-[var(--accent)]">rejected:</span>{" "}
-                  {String((run.error as Error)?.message ?? run.error)}
+                <p className="rounded border border-subtle bg-surface-sunken px-2 py-1.5 font-mono text-dense">
+                  {/* accent-strong rather than accent: this sits on the sunken
+                      surface, where plain accent reads 4.40:1. */}
+                  <span className="text-accent-strong">rejected:</span>{" "}
+                  {run.error.message}
                   <span className="text-muted block pt-0.5">
                     Which is the point. Check the row count in Storage: nothing
                     from that statement is there.
@@ -209,7 +215,9 @@ export function TransactionWorkspace({
                 title="Undo log"
                 subtitle={
                   active
-                    ? `${formatCount(active.pages_held)} page(s) · ${formatBytes(active.undo_bytes)}`
+                    ? `${plural(active.pages_held, "page")} · ${formatBytes(
+                        active.undo_bytes,
+                      )}`
                     : "empty"
                 }
                 className="h-full"
@@ -256,7 +264,7 @@ function Summary({
 }) {
   if (!active) {
     return (
-      <p className="text-muted text-[11px]">
+      <p className="text-muted text-dense">
         Nothing open. Statements still run transactionally: the engine opens an
         implicit transaction around each one and commits it, which is why a
         multi-row INSERT that fails leaves nothing behind.
@@ -267,56 +275,41 @@ function Summary({
   return (
     <div className="space-y-2">
       {failed ? (
-        <p className="font-mono text-[11px] text-red-600 dark:text-red-400">
+        // The app's one failure red, the one BADGE_TONES.danger and
+        // ErrorNotice carry. This was a shade away from both, and the margin
+        // went with the disagreement: measured on the raised surface this
+        // renders on, red-600 is 4.77:1 against the 4.5:1 that 11px needs,
+        // and 4.25:1 on a sunken one. red-700 reads 6.42 and 5.72.
+        <p className="font-mono text-dense text-red-700 dark:text-red-300">
           A statement in this transaction failed. Nothing else will run until it
           ends. COMMIT will roll it back.
         </p>
       ) : null}
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 font-mono text-[11px] sm:grid-cols-4">
-        <Stat label="statements" value={formatCount(active.statements)} />
-        <Stat
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-1 sm:grid-cols-4">
+        <Field label="statements" value={formatCount(active.statements)} />
+        <Field
           label="page writes"
           value={formatCount(active.pages_written)}
-          hint="Every write seen, including repeats of the same page"
+          title="Every write seen, including repeats of the same page"
         />
-        <Stat
+        <Field
           label="pages held"
           value={formatCount(active.pages_held)}
-          hint="Distinct pages with a before-image. First write to a page captures it; the rest are free."
+          title="Distinct pages with a before-image. First write to a page captures it; the rest are free."
         />
-        <Stat
+        <Field
           label="undo size"
           value={formatBytes(undoBytes)}
-          hint="What it costs to be able to change your mind"
+          title="What it costs to be able to change your mind"
         />
       </dl>
       {active.pages_written > active.pages_held ? (
-        <p className="text-muted text-[11px]">
-          {formatCount(active.pages_written)} writes cost{" "}
-          {formatCount(active.pages_held)} before-image
-          {active.pages_held === 1 ? "" : "s"}. A page is captured once,
+        <p className="text-muted text-dense">
+          {plural(active.pages_written, "write")} cost{" "}
+          {plural(active.pages_held, "before-image")}. A page is captured once,
           however many times it changes.
         </p>
       ) : null}
-    </div>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div title={hint}>
-      <dt className="text-muted text-[10px] uppercase tracking-wide">
-        {label}
-      </dt>
-      <dd className="tabular-nums">{value}</dd>
     </div>
   );
 }

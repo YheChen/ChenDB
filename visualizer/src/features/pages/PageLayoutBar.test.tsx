@@ -28,9 +28,21 @@ function makePage(overrides: Partial<PageDetailModel> = {}): PageDetailModel {
     },
     header_fields: [],
     slots: [
-      { slot_id: 0, offset: 226, length: 30, is_live: true, raw_hex: "00".repeat(30) },
+      {
+        slot_id: 0,
+        offset: 226,
+        length: 30,
+        is_live: true,
+        raw_hex: "00".repeat(30),
+      },
       { slot_id: 1, offset: 0, length: 0, is_live: false, raw_hex: "" },
-      { slot_id: 2, offset: 196, length: 30, is_live: true, raw_hex: "11".repeat(30) },
+      {
+        slot_id: 2,
+        offset: 196,
+        length: 30,
+        is_live: true,
+        raw_hex: "11".repeat(30),
+      },
     ],
     raw_hex: "00".repeat(256),
     page_size: 256,
@@ -45,17 +57,30 @@ function makePage(overrides: Partial<PageDetailModel> = {}): PageDetailModel {
 describe("PageLayoutBar", () => {
   it("labels every region of the slotted page", () => {
     render(
-      <PageLayoutBar page={makePage()} selectedSlotId={null} onSelectSlot={vi.fn()} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={null}
+        onSelectSlot={vi.fn()}
+      />,
     );
 
-    for (const region of ["Header", "Slot directory", "Free space", "Record data"]) {
+    for (const region of [
+      "Header",
+      "Slot directory",
+      "Free space",
+      "Record data",
+    ]) {
       expect(screen.getByText(region)).toBeInTheDocument();
     }
   });
 
   it("shows each region's real byte range", () => {
     render(
-      <PageLayoutBar page={makePage()} selectedSlotId={null} onSelectSlot={vi.fn()} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={null}
+        onSelectSlot={vi.fn()}
+      />,
     );
 
     // The four regions must tile the page exactly: 0-24, 24-36, 36-196, 196-256.
@@ -67,11 +92,19 @@ describe("PageLayoutBar", () => {
 
   it("renders one clickable block per live record and skips tombstones", () => {
     render(
-      <PageLayoutBar page={makePage()} selectedSlotId={null} onSelectSlot={vi.fn()} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={null}
+        onSelectSlot={vi.fn()}
+      />,
     );
 
-    expect(screen.getByTitle(/Slot 0: offset 226, 30 bytes/)).toBeInTheDocument();
-    expect(screen.getByTitle(/Slot 2: offset 196, 30 bytes/)).toBeInTheDocument();
+    expect(
+      screen.getByTitle(/Slot 0: offset 226, 30 bytes/),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTitle(/Slot 2: offset 196, 30 bytes/),
+    ).toBeInTheDocument();
     expect(screen.queryByTitle(/Slot 1:/)).not.toBeInTheDocument();
   });
 
@@ -80,13 +113,21 @@ describe("PageLayoutBar", () => {
     const user = userEvent.setup();
 
     const { rerender } = render(
-      <PageLayoutBar page={makePage()} selectedSlotId={null} onSelectSlot={onSelectSlot} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={null}
+        onSelectSlot={onSelectSlot}
+      />,
     );
     await user.click(screen.getByTitle(/Slot 0:/));
     expect(onSelectSlot).toHaveBeenCalledWith(0);
 
     rerender(
-      <PageLayoutBar page={makePage()} selectedSlotId={0} onSelectSlot={onSelectSlot} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={0}
+        onSelectSlot={onSelectSlot}
+      />,
     );
     await user.click(screen.getByTitle(/Slot 0:/));
     expect(onSelectSlot).toHaveBeenLastCalledWith(null);
@@ -94,10 +135,20 @@ describe("PageLayoutBar", () => {
 
   it("marks the selected slot for assistive technology", () => {
     render(
-      <PageLayoutBar page={makePage()} selectedSlotId={2} onSelectSlot={vi.fn()} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={2}
+        onSelectSlot={vi.fn()}
+      />,
     );
-    expect(screen.getByTitle(/Slot 2:/)).toHaveAttribute("aria-pressed", "true");
-    expect(screen.getByTitle(/Slot 0:/)).toHaveAttribute("aria-pressed", "false");
+    expect(screen.getByTitle(/Slot 2:/)).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByTitle(/Slot 0:/)).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
   });
 
   it("omits the record strip when the page is empty", () => {
@@ -107,7 +158,13 @@ describe("PageLayoutBar", () => {
       free_start: 24,
       free_end: 256,
     });
-    render(<PageLayoutBar page={empty} selectedSlotId={null} onSelectSlot={vi.fn()} />);
+    render(
+      <PageLayoutBar
+        page={empty}
+        selectedSlotId={null}
+        onSelectSlot={vi.fn()}
+      />,
+    );
 
     expect(screen.queryByText(/click to inspect/)).not.toBeInTheDocument();
     expect(screen.getByText("Free space")).toBeInTheDocument();
@@ -115,7 +172,11 @@ describe("PageLayoutBar", () => {
 
   it("describes the page for screen readers", () => {
     render(
-      <PageLayoutBar page={makePage()} selectedSlotId={null} onSelectSlot={vi.fn()} />,
+      <PageLayoutBar
+        page={makePage()}
+        selectedSlotId={null}
+        onSelectSlot={vi.fn()}
+      />,
     );
     expect(
       screen.getByRole("img", { name: "Page 2 layout, 256 bytes" }),

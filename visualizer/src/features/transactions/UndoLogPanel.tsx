@@ -18,7 +18,7 @@
  */
 
 import { Badge, EmptyState } from "@/components/primitives";
-import { formatBytes } from "@/lib/format";
+import { formatBytes, plural } from "@/lib/format";
 import type { UndoRecordModel } from "@/types/api";
 
 /** Rows past this are summarised. A long transaction can hold thousands. */
@@ -48,25 +48,33 @@ export function UndoLogPanel({
 
   return (
     <div className="min-h-0 overflow-auto">
-      <table className="w-full border-collapse font-mono text-[11px]">
-        <thead className="bg-[var(--surface-sunken)] sticky top-0">
+      <table className="w-full border-collapse font-mono text-dense">
+        <caption className="sr-only">
+          Pages this transaction can restore, in rollback order
+        </caption>
+        <thead className="sticky top-0 bg-surface-sunken">
           <tr className="text-muted text-left">
-            <th className="px-2 py-1 font-medium">#</th>
-            <th className="px-2 py-1 font-medium">Page</th>
-            <th className="px-2 py-1 font-medium">Before-image</th>
-            <th className="px-2 py-1 font-medium">Captured by</th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              #
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              page
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              before-image
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              captured by
+            </th>
           </tr>
         </thead>
         <tbody>
           {drawn.map((record, position) => (
-            <tr
-              key={record.sequence}
-              className="border-t border-[var(--border-subtle)]"
-            >
+            <tr key={record.sequence} className="border-t border-subtle">
               <td className="text-muted px-2 py-1">
                 {record.sequence + 1}
                 {position === 0 ? (
-                  <span className="text-muted ml-1 text-[9px]">↩ first</span>
+                  <span className="text-muted ml-1 text-tiny">↩ first</span>
                 ) : null}
               </td>
               <td className="px-2 py-1">
@@ -74,7 +82,7 @@ export function UndoLogPanel({
                   <button
                     type="button"
                     onClick={() => onSelectPage(record.page_id)}
-                    className="text-[var(--accent)] hover:underline"
+                    className="text-accent hover:underline"
                     title="Open this page in the inspector"
                   >
                     page {record.page_id}
@@ -95,9 +103,9 @@ export function UndoLogPanel({
       </table>
 
       {hidden > 0 ? (
-        <p className="text-muted px-2 py-1 text-[10px]">
-          …and {hidden} older before-images, {formatBytes(hidden * pageSize)} of
-          them.
+        <p className="text-muted px-2 py-1 text-label">
+          …and {plural(hidden, "older before-image")},{" "}
+          {formatBytes(hidden * pageSize)} of them.
         </p>
       ) : null}
     </div>

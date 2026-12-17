@@ -11,6 +11,10 @@
  *    and flushed on an interval.
  * 3. **Pausing without disconnecting.** A paused stream keeps its socket and
  *    drops what arrives, so resuming does not replay a backlog.
+ * 4. **Belonging to one database.** The timeline carries no per-event database
+ *    label, so an event from the database you just left is indistinguishable
+ *    from one you are looking at. Switching resets the buffer and every
+ *    counter, the same way the rest of the explorer resets its selection.
  *
  * Where the events *come from* is the transport's business. Reconnection with
  * backoff used to live here, and moved out with it: a transport running the
@@ -18,7 +22,7 @@
  * code to do.
  */
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { getTransport, type ConnectionState } from "@/lib/transport";
 import type { TraceRecordModel } from "@/types/api";
 
@@ -36,6 +40,41 @@ export interface EventStreamState {
 const DEFAULT_CAPACITY = 2_000;
 const FLUSH_INTERVAL_MS = 100;
 
+/**
+ * The buffer and the two numbers that describe it, as one value.
+ *
+ * They are one value because they are computed together: how many events the
+ * client discarded is a function of how far the buffer overran its capacity,
+ * and nothing else ever changes it. Holding them in separate `useState` calls
+ * meant the overflow count was computed where the buffer was, which is to say
+ * `setDroppedByClient` was called from inside the `setEvents` updater. React
+ * requires an updater to be pure and deliberately runs it twice under
+ * StrictMode to catch exactly that, so the one number in this hook that exists
+ * to report dropped data was itself double-counted in development.
+ */
+type Buffer = {
+  events: TraceRecordModel[];
+  droppedByClient: number;
+  totalReceived: number;
+};
+
+type BufferAction =
+  | { type: "flush"; batch: TraceRecordModel[]; capacity: number }
+  | { type: "clear" };
+
+const EMPTY: Buffer = { events: [], droppedByClient: 0, totalReceived: 0 };
+
+function reduceBuffer(state: Buffer, action: BufferAction): Buffer {
+  if (action.type === "clear") return EMPTY;
+  const merged = state.events.concat(action.batch);
+  const overflow = Math.max(0, merged.length - action.capacity);
+  return {
+    events: overflow === 0 ? merged : merged.slice(overflow),
+    droppedByClient: state.droppedByClient + overflow,
+    totalReceived: state.totalReceived + action.batch.length,
+  };
+}
+
 export function useEventStream(
   databaseId: string | null,
   options: { capacity?: number; paused?: boolean } = {},
@@ -43,22 +82,20 @@ export function useEventStream(
   const capacity = options.capacity ?? DEFAULT_CAPACITY;
   const paused = options.paused ?? false;
 
-  const [events, setEvents] = useState<TraceRecordModel[]>([]);
+  const [buffer, dispatch] = useReducer(reduceBuffer, EMPTY);
   const [connection, setConnection] = useState<ConnectionState>("idle");
   const [droppedByServer, setDroppedByServer] = useState(0);
-  const [droppedByClient, setDroppedByClient] = useState(0);
-  const [totalReceived, setTotalReceived] = useState(0);
 
   const pending = useRef<TraceRecordModel[]>([]);
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
 
+  // Stable, so the subscribe effect below can depend on it without tearing the
+  // socket down every render.
   const clear = useCallback(() => {
     pending.current = [];
-    setEvents([]);
+    dispatch({ type: "clear" });
     setDroppedByServer(0);
-    setDroppedByClient(0);
-    setTotalReceived(0);
   }, []);
 
   // Flush staged events on a timer rather than per message.
@@ -67,19 +104,19 @@ export function useEventStream(
       if (pending.current.length === 0) return;
       const batch = pending.current;
       pending.current = [];
-      setEvents((current) => {
-        const merged = current.concat(batch);
-        if (merged.length <= capacity) return merged;
-        const overflow = merged.length - capacity;
-        setDroppedByClient((count) => count + overflow);
-        return merged.slice(overflow);
-      });
-      setTotalReceived((count) => count + batch.length);
+      dispatch({ type: "flush", batch, capacity });
     }, FLUSH_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [capacity]);
 
   useEffect(() => {
+    // Start from nothing, before deciding whether there is anything to
+    // subscribe to. The hook stays mounted across a database change, so
+    // without this the previous database's rows stay on screen under the new
+    // one's heading, and whatever was staged but not yet flushed arrives after
+    // the switch and joins them. Deleting the last database runs this too: an
+    // explorer with nothing open should not still be showing a timeline.
+    clear();
     if (!databaseId) {
       setConnection("idle");
       return;
@@ -92,14 +129,14 @@ export function useEventStream(
       },
       onDropped: (count) => setDroppedByServer((total) => total + count),
     });
-  }, [databaseId]);
+  }, [databaseId, clear]);
 
   return {
-    events,
+    events: buffer.events,
     connection,
     droppedByServer,
-    droppedByClient,
-    totalReceived,
+    droppedByClient: buffer.droppedByClient,
+    totalReceived: buffer.totalReceived,
     clear,
   };
 }

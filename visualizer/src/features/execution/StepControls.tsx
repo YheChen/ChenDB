@@ -13,20 +13,46 @@
  *
  * Cancel is always enabled while an execution is live, because a paused query
  * holds its database's lock and cancelling is the only way to get it back.
+ *
+ * ## The two live regions
+ *
+ * Pressing Step changes four things on screen and, until recently, announced
+ * none of them: only the error path had a region, so somebody driving the one
+ * control this workspace exists for heard nothing at all unless it failed.
+ *
+ * Both regions are in the DOM from the first render, holding nothing, rather
+ * than appearing along with their first value. A region that is inserted at
+ * the same moment it gains text is the case assistive technology routinely
+ * misses, and the empty wrapper is free: it draws no box and the vertical
+ * rhythm is margins on the children rather than a `gap` on the column.
+ *
+ * They are split because they change at different rates. The checkpoint moves
+ * on every Step, and is the announcement the reader pressed the button for;
+ * the state moves a handful of times across a whole execution. The steps
+ * counter is in neither, because "41 steps" on the front of every
+ * announcement is how a live region gets switched off.
  */
 
-import { Badge, Button } from "@/components/primitives";
-import { cn, formatCount } from "@/lib/format";
+import { Badge, Button, type BadgeTone } from "@/components/primitives";
+import { plural } from "@/lib/format";
 import type { ResumeModeName } from "@/lib/api";
 import type { ExecutionDetail } from "@/types/api";
 
-const STATE_TONE: Record<string, string> = {
-  pending: "bg-zinc-500/15 text-zinc-500",
-  running: "bg-amber-500/15 text-amber-600",
-  paused: "bg-sky-500/15 text-sky-600 dark:text-sky-300",
-  finished: "bg-emerald-500/15 text-emerald-600 dark:text-emerald-300",
-  cancelled: "bg-zinc-500/15 text-zinc-500",
-  failed: "bg-red-500/15 text-red-600 dark:text-red-300",
+/**
+ * Execution state as a role, not a colour.
+ *
+ * Three of these rows used to carry a `dark:` foreground and three did not,
+ * inside one object literal, so `running` and `pending` rendered at 2.99:1 and
+ * 4.03:1 on 10px text, and `running` is exactly what a reader is looking at
+ * while they drive this panel. The shared tones are measured in both themes.
+ */
+const STATE_TONE: Record<string, BadgeTone> = {
+  pending: "muted",
+  running: "warn",
+  paused: "info",
+  finished: "ok",
+  cancelled: "muted",
+  failed: "danger",
 };
 
 /** What each checkpoint kind means, shown as a tooltip. */
@@ -42,15 +68,24 @@ const KIND_HELP: Record<string, string> = {
     "The storage engine read a page from disk. Reported through the diagnostics bus, so the pager knows nothing about stepping.",
 };
 
-const RESUME_BUTTONS: { mode: ResumeModeName; label: string; title: string }[] = [
-  { mode: "step", label: "Step", title: "Pause at the next checkpoint of any kind" },
-  { mode: "until_row", label: "Next row", title: "Run until a row is emitted" },
-  {
-    mode: "until_page_read",
-    label: "Next page",
-    title: "Run until the storage engine reads a page",
-  },
-];
+const RESUME_BUTTONS: { mode: ResumeModeName; label: string; title: string }[] =
+  [
+    {
+      mode: "step",
+      label: "Step",
+      title: "Pause at the next checkpoint of any kind",
+    },
+    {
+      mode: "until_row",
+      label: "Next row",
+      title: "Run until a row is emitted",
+    },
+    {
+      mode: "until_page_read",
+      label: "Next page",
+      title: "Run until the storage engine reads a page",
+    },
+  ];
 
 export function StepControls({
   execution,
@@ -75,7 +110,7 @@ export function StepControls({
     // feature exists should find out why it is not here, and a reader who does
     // not learns something about what a browser cannot do.
     return (
-      <div className="text-muted border-b border-[var(--border-subtle)] px-3 py-2 text-[11px]">
+      <div className="text-muted border-b border-subtle px-3 py-2 text-dense">
         Step-through needs a background thread to pause an execution on, and
         this build runs the engine inside the browser tab, which has none. Plans
         and costs below are real; only the stepping is missing.{" "}
@@ -90,7 +125,7 @@ export function StepControls({
     ["finished", "cancelled", "failed"].includes(execution.state);
 
   return (
-    <div className="flex flex-col gap-2 border-b border-[var(--border-subtle)] p-3">
+    <div className="flex flex-col border-b border-subtle p-3">
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           variant="primary"
@@ -98,10 +133,10 @@ export function StepControls({
           disabled={!canStart || isPending || live}
           title="Start a stepped execution, paused at its first checkpoint"
         >
-          ▶ Start stepping
+          <span aria-hidden>▶</span> Start stepping
         </Button>
 
-        <span className="mx-1 h-5 w-px bg-[var(--border-subtle)]" />
+        <span className="mx-1 h-5 w-px bg-subtle" />
 
         {RESUME_BUTTONS.map((button) => (
           <Button
@@ -118,7 +153,7 @@ export function StepControls({
           disabled={!live || isPending}
           title="Run to completion without pausing"
         >
-          ⏭ Continue
+          <span aria-hidden>⏭</span> Continue
         </Button>
         <Button
           variant="danger"
@@ -126,58 +161,57 @@ export function StepControls({
           disabled={execution === null || terminal || isPending}
           title="Unwind the operator tree and release the database lock"
         >
-          ✕ Cancel
+          <span aria-hidden>✕</span> Cancel
         </Button>
 
         <div className="flex-1" />
 
         {execution ? (
-          <>
-            <span className="text-muted font-mono text-[10px]">
-              {formatCount(execution.steps_taken)} steps
-            </span>
-            <span
-              className={cn(
-                "rounded px-1.5 py-0.5 font-mono text-[10px]",
-                STATE_TONE[execution.state] ?? "bg-zinc-500/15",
-              )}
-            >
-              {execution.state}
-            </span>
-          </>
+          <span className="text-muted font-mono text-label">
+            {plural(execution.steps_taken, "step")}
+          </span>
         ) : null}
+        <span aria-live="polite" aria-atomic="true">
+          {execution ? (
+            <Badge tone={STATE_TONE[execution.state] ?? "neutral"}>
+              {execution.state}
+            </Badge>
+          ) : null}
+        </span>
       </div>
 
-      {execution?.pause_kind ? (
-        <div className="surface-sunken flex flex-wrap items-baseline gap-2 rounded p-2">
-          <Badge tone="accent" title={KIND_HELP[execution.pause_kind]}>
-            {execution.pause_kind}
-          </Badge>
-          {execution.pause_operator_id ? (
-            <span className="font-mono text-[11px] font-semibold">
-              {execution.pause_operator_id}
+      <div role="status">
+        {execution?.pause_kind ? (
+          <div className="surface-sunken mt-2 flex flex-wrap items-baseline gap-2 rounded p-2">
+            <Badge tone="accent" title={KIND_HELP[execution.pause_kind]}>
+              {execution.pause_kind}
+            </Badge>
+            {execution.pause_operator_id ? (
+              <span className="font-mono text-dense font-semibold">
+                {execution.pause_operator_id}
+              </span>
+            ) : null}
+            <span className="text-muted min-w-0 flex-1 truncate font-mono text-dense">
+              {execution.pause_detail}
             </span>
-          ) : null}
-          <span className="text-muted min-w-0 flex-1 truncate font-mono text-[11px]">
-            {execution.pause_detail}
-          </span>
-          <span className="text-muted font-mono text-[10px]">
-            {formatCount(execution.rows_so_far)} rows out
-          </span>
-        </div>
-      ) : null}
+            <span className="text-muted font-mono text-label">
+              {plural(execution.rows_so_far, "row")} out
+            </span>
+          </div>
+        ) : null}
+      </div>
 
       {execution?.error ? (
         <p
           role="alert"
-          className="rounded bg-red-500/10 p-2 font-mono text-[11px] text-red-600 dark:text-red-300"
+          className="mt-2 rounded bg-red-500/10 p-2 font-mono text-dense text-red-700 dark:text-red-300"
         >
           {execution.error}
         </p>
       ) : null}
 
       {execution === null ? (
-        <p className="text-muted text-[11px]">
+        <p className="text-muted mt-2 text-dense">
           Stepping runs the query on its own thread and blocks it at each
           checkpoint. Watch <code>next()</code> travel down the tree and rows
           travel back up.

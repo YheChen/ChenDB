@@ -1,26 +1,46 @@
 /**
- * Query results, plus the cost of producing them.
+ * Every row of one table, read straight off the heap.
  *
- * Milestone 1 has no SQL, so this is a full heap scan with an offset window.
- * The footer reports rows scanned, pages read and elapsed time, the same
- * numbers a `SELECT` will report once the executor exists, and the numbers the
- * buffer pool and index milestones will visibly improve.
+ * This panel never plans anything: it is a sequential scan with an offset
+ * window, which is why the footer reports rows scanned, pages read and elapsed
+ * time beside a "seq scan" badge. The same SELECT run in the Execution
+ * workspace goes through the planner and may read an index instead, and the
+ * difference between the two footers is the point of showing them at all.
  */
 
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Badge,
   Button,
   EmptyState,
-  ErrorNotice,
   Panel,
-  Spinner,
+  QueryState,
 } from "@/components/primitives";
 import { useDeleteRecord, useRecords } from "@/hooks/useEngine";
 import { cn, formatCount, formatDuration, formatValue } from "@/lib/format";
 
 const PAGE_SIZE_OPTIONS = [25, 50, 100, 250];
 
+/**
+ * The panel is split so the body can be remounted when the table changes.
+ *
+ * `useRecords` keeps the previous query's data as placeholder data, which is
+ * what makes paging feel instant instead of blanking between pages. Across a
+ * *table* change it did something else: the rows of the table you had just
+ * left were drawn under the new table's heading, under the new table's column
+ * names, with the per-row delete button already rebound to the new table. A
+ * click inside that window sent one table's record id to another table's
+ * delete endpoint, and the engine does not catch it either, because `heap.get`
+ * resolves a page by global id without checking it belongs to this heap's
+ * chain. The row would be tombstoned in one table while index entries came out
+ * of the other, decoded against the wrong schema.
+ *
+ * Keying the body on the database and the table is what stops that tree
+ * existing at all: a new key is a new component with a new query observer, and
+ * a new observer has no previous data to stand in. Paging keeps its
+ * placeholder, because changing the offset does not change the key, and the
+ * offset reset that used to need an effect comes free with the remount.
+ */
 export function RecordsPanel({
   databaseId,
   table,
@@ -30,15 +50,6 @@ export function RecordsPanel({
   table: string | null;
   onSelectPage: (pageId: number) => void;
 }) {
-  const [offset, setOffset] = useState(0);
-  const [limit, setLimit] = useState(50);
-  const query = useRecords(databaseId, table, offset, limit);
-  const remove = useDeleteRecord(databaseId ?? "", table ?? "");
-
-  // A different table means a different row set; keeping the offset would show
-  // page 3 of a table that has one page.
-  useEffect(() => setOffset(0), [table]);
-
   if (!databaseId) {
     return (
       <Panel title="Rows" className="h-full">
@@ -59,11 +70,40 @@ export function RecordsPanel({
   }
 
   return (
+    <RecordsTable
+      key={`${databaseId}/${table}`}
+      databaseId={databaseId}
+      table={table}
+      onSelectPage={onSelectPage}
+    />
+  );
+}
+
+function RecordsTable({
+  databaseId,
+  table,
+  onSelectPage,
+}: {
+  databaseId: string;
+  table: string;
+  onSelectPage: (pageId: number) => void;
+}) {
+  const [offset, setOffset] = useState(0);
+  const [limit, setLimit] = useState(50);
+  const query = useRecords(databaseId, table, offset, limit);
+  const remove = useDeleteRecord(databaseId, table);
+
+  return (
     <Panel
-      title={`Rows · ${table}`}
+      title="Rows"
+      subject={table}
       subtitle={
         query.data
-          ? `${formatCount(query.data.returned)} shown from offset ${query.data.offset}`
+          ? `${formatCount(query.data.returned)} shown from offset ` +
+            // The offset is the number in this sentence that actually grows:
+            // paging a 50-row window into a large heap reaches five digits
+            // while `returned` stays at 50, and it was the unseparated one.
+            formatCount(query.data.offset)
           : undefined
       }
       className="h-full"
@@ -77,7 +117,7 @@ export function RecordsPanel({
               setLimit(Number(event.target.value));
               setOffset(0);
             }}
-            className="surface-sunken rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[11px]"
+            className="surface-sunken rounded border border-subtle px-1.5 py-0.5 text-dense"
           >
             {PAGE_SIZE_OPTIONS.map((size) => (
               <option key={size} value={size}>
@@ -100,111 +140,134 @@ export function RecordsPanel({
         </>
       }
     >
-      {query.isPending ? (
-        <Spinner label="Scanning" />
-      ) : query.isError ? (
-        <ErrorNotice error={query.error} onRetry={() => void query.refetch()} />
-      ) : query.data.rows.length === 0 ? (
-        <EmptyState
-          title="No rows"
-          hint="Insert one from the Schema panel to see it land in a heap page."
-        />
-      ) : (
-        <>
-          <div className="scroll-thin min-h-0 flex-1 overflow-auto">
-            <table className="w-full border-collapse text-left text-xs">
-              <thead className="surface-sunken sticky top-0 z-10">
-                <tr className="border-b border-[var(--border-subtle)]">
-                  <th className="text-muted px-2 py-1.5 font-medium">#</th>
-                  <th
-                    className="text-muted px-2 py-1.5 font-medium"
-                    title="Physical address: (page, slot). PostgreSQL calls this a ctid."
-                  >
-                    rid
-                  </th>
-                  {query.data.columns.map((column) => (
-                    <th key={column.name} className="px-2 py-1.5 font-medium">
-                      <span>{column.name}</span>
-                      <span className="text-muted ml-1.5 font-mono text-[10px] font-normal">
-                        {column.type}
-                        {column.primary_key ? " PK" : ""}
-                        {!column.nullable ? " ¬∅" : ""}
-                      </span>
+      <QueryState
+        query={query}
+        loading="Scanning"
+        empty={{
+          when: (data) => data.rows.length === 0,
+          title: "No rows",
+          hint: "Run an INSERT in the Execution workspace to watch a row land in a heap page.",
+        }}
+      >
+        {(data) => (
+          <>
+            <div className="scroll-thin min-h-0 flex-1 overflow-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <caption className="sr-only">
+                  Rows of {table}, in the order the heap stores them
+                </caption>
+                <thead className="surface-sunken sticky top-0 z-10">
+                  <tr className="border-b border-subtle">
+                    <th
+                      scope="col"
+                      className="text-muted px-2 py-1.5 font-medium"
+                    >
+                      #
                     </th>
-                  ))}
-                  <th className="w-8" />
-                </tr>
-              </thead>
-              <tbody>
-                {query.data.rows.map((row, index) => (
-                  <tr
-                    key={`${row.record_id.page_id}-${row.record_id.slot_id}`}
-                    className="border-b border-[var(--border-subtle)] hover:bg-[var(--surface-sunken)]"
-                  >
-                    <td className="text-muted px-2 py-1 font-mono text-[10px]">
-                      {offset + index + 1}
-                    </td>
-                    <td className="px-2 py-1">
-                      <button
-                        type="button"
-                        onClick={() => onSelectPage(row.record_id.page_id)}
-                        title={`Inspect page ${row.record_id.page_id}`}
-                        className="font-mono text-[10px] text-[var(--accent)] hover:underline"
+                    <th
+                      scope="col"
+                      className="text-muted px-2 py-1.5 font-medium"
+                      title="Physical address: (page, slot). PostgreSQL calls this a ctid."
+                    >
+                      rid
+                    </th>
+                    {data.columns.map((column) => (
+                      <th
+                        key={column.name}
+                        scope="col"
+                        className="px-2 py-1.5 font-medium"
                       >
-                        ({row.record_id.page_id},{row.record_id.slot_id})
-                      </button>
-                    </td>
-                    {row.values.map((value, columnIndex) => (
-                      <td
-                        key={columnIndex}
-                        className={cn(
-                          "px-2 py-1 font-mono",
-                          value === null && "text-muted italic",
-                        )}
-                      >
-                        {formatValue(value)}
-                      </td>
+                        <span>{column.name}</span>
+                        {/* Spelled out, not encoded. This said "¬∅", which is
+                            notation no database tool uses and nothing in the
+                            app explained, while the Table panel one row up
+                            already renders the same constraint as the words
+                            NOT NULL. */}
+                        <span className="text-muted ml-1.5 font-mono text-label font-normal">
+                          {column.type}
+                          {column.primary_key ? " PK" : ""}
+                          {column.nullable ? "" : " NOT NULL"}
+                        </span>
+                      </th>
                     ))}
-                    <td className="px-1 py-1">
-                      <button
-                        type="button"
-                        aria-label={`Delete row at page ${row.record_id.page_id} slot ${row.record_id.slot_id}`}
-                        onClick={() =>
-                          remove.mutate({
-                            pageId: row.record_id.page_id,
-                            slotId: row.record_id.slot_id,
-                          })
-                        }
-                        className="text-muted px-1 hover:text-red-600"
-                        title="Tombstone this row"
-                      >
-                        ×
-                      </button>
-                    </td>
+                    <th scope="col" className="w-8">
+                      <span className="sr-only">Delete</span>
+                    </th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody>
+                  {data.rows.map((row, index) => (
+                    <tr
+                      key={`${row.record_id.page_id}-${row.record_id.slot_id}`}
+                      className="border-b border-subtle hover:bg-surface-sunken"
+                    >
+                      <td className="text-muted px-2 py-1 font-mono text-label">
+                        {offset + index + 1}
+                      </td>
+                      <td className="px-2 py-1">
+                        <button
+                          type="button"
+                          onClick={() => onSelectPage(row.record_id.page_id)}
+                          title={`Inspect page ${row.record_id.page_id}`}
+                          // accent-strong rather than accent: the row turns
+                          // sunken on hover, where plain accent reads 4.40:1.
+                          className="font-mono text-label text-accent-strong hover:underline"
+                        >
+                          ({row.record_id.page_id},{row.record_id.slot_id})
+                        </button>
+                      </td>
+                      {row.values.map((value, columnIndex) => (
+                        <td
+                          key={columnIndex}
+                          className={cn(
+                            "px-2 py-1 font-mono",
+                            value === null && "text-muted italic",
+                          )}
+                        >
+                          {formatValue(value)}
+                        </td>
+                      ))}
+                      <td className="px-1 py-1">
+                        <button
+                          type="button"
+                          aria-label={`Delete row at page ${row.record_id.page_id} slot ${row.record_id.slot_id}`}
+                          onClick={() =>
+                            remove.mutate({
+                              pageId: row.record_id.page_id,
+                              slotId: row.record_id.slot_id,
+                            })
+                          }
+                          className="text-muted px-1 hover:text-red-600"
+                          title="Tombstone this row"
+                        >
+                          ×
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
 
-          <footer className="text-muted flex shrink-0 flex-wrap items-center gap-3 border-t border-[var(--border-subtle)] px-3 py-1.5 font-mono text-[10px]">
-            <span title="Rows the heap scan touched, including any skipped by the offset">
-              scanned {formatCount(query.data.rows_scanned)}
-            </span>
-            <span>returned {formatCount(query.data.returned)}</span>
-            <span title="Page reads this request caused. A hit served from the buffer pool costs about a third of a miss; the Buffer pool workspace shows which.">
-              pages read {formatCount(query.data.pages_read)}
-            </span>
-            <span>{formatDuration(query.data.duration_ns)}</span>
-            <Badge
-              tone="neutral"
-              title="This panel always reads the heap in physical order. An index scan is chosen by the planner, which only sees SQL. Run a SELECT in the Execution workspace to see one."
-            >
-              seq scan
-            </Badge>
-          </footer>
-        </>
-      )}
+            <footer className="text-muted flex shrink-0 flex-wrap items-center gap-3 border-t border-subtle px-3 py-1.5 font-mono text-label">
+              <span title="Rows the heap scan touched, including any skipped by the offset">
+                scanned {formatCount(data.rows_scanned)}
+              </span>
+              <span>returned {formatCount(data.returned)}</span>
+              <span title="Page reads this request caused. A hit served from the buffer pool costs about a third of a miss; the Buffer pool workspace shows which.">
+                pages read {formatCount(data.pages_read)}
+              </span>
+              <span>{formatDuration(data.duration_ns)}</span>
+              <Badge
+                tone="neutral"
+                title="This panel always reads the heap in physical order. An index scan is chosen by the planner, which only sees SQL. Run a SELECT in the Execution workspace to see one."
+              >
+                seq scan
+              </Badge>
+            </footer>
+          </>
+        )}
+      </QueryState>
     </Panel>
   );
 }

@@ -24,7 +24,13 @@
 
 import { useState } from "react";
 import { SplitPane } from "@/components/SplitPane";
-import { Button, ErrorNotice, Panel, Spinner } from "@/components/primitives";
+import {
+  Button,
+  ErrorNotice,
+  Field,
+  Panel,
+  QueryState,
+} from "@/components/primitives";
 import {
   useCatalog,
   useLocks,
@@ -34,7 +40,7 @@ import {
 } from "@/hooks/useEngine";
 import { insertRow } from "@/lib/demoRows";
 import { walkthroughs } from "@/lib/demoSql";
-import { formatCount } from "@/lib/format";
+import { formatCount, plural } from "@/lib/format";
 import { LockCounters, LockTable } from "./LockTable";
 import { SessionConsole } from "./SessionConsole";
 
@@ -46,28 +52,52 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
   const [scripts, setScripts] = useState<{ alice: string; bob: string } | null>(
     null,
   );
+  const [scriptVersion, setScriptVersion] = useState(0);
 
   const sessions = useSessions(databaseId);
   const locks = useLocks(databaseId);
   const catalog = useCatalog(databaseId);
   const vacuum = useVacuum(databaseId);
 
-  const table = catalog.data?.tables[0]?.name ?? "users";
+  // Null rather than a stand-in name. This used to fall back to "users", which
+  // satisfied `noUncheckedIndexedAccess` and nothing else: on a database with
+  // no tables the panel header asserted a table that does not exist, a console
+  // opened pre-filled with a statement against it, and the button between them
+  // honestly said "No table to demonstrate on".
+  const table = catalog.data?.tables[0]?.name ?? null;
   // The walkthroughs write real SQL against real columns, so they need the
   // schema and not just the name.
-  const detail = useTable(databaseId, catalog.data?.tables[0]?.name ?? null);
+  const detail = useTable(databaseId, table);
   const byName = new Map(
     (sessions.data?.sessions ?? []).map((entry) => [entry.session, entry]),
   );
 
-  // A reader and a writer, which is the shape of every demonstration here. The
-  // consoles are keyed on these, so the writer's default becomes a real INSERT
-  // the moment the schema arrives rather than staying at whatever could be
-  // written without one.
-  const aliceSql = scripts?.alice ?? `SELECT * FROM ${table};`;
+  // A reader and a writer, which is the shape of every demonstration here.
+  const aliceSql = scripts?.alice ?? (table ? `SELECT * FROM ${table};` : "");
   const bobSql =
     scripts?.bob ??
-    (detail.data ? insertRow(detail.data, 9000) : `SELECT * FROM ${table};`);
+    (detail.data
+      ? insertRow(detail.data, 9000)
+      : table
+        ? `SELECT * FROM ${table};`
+        : "");
+
+  // What remounts a console, stated as identity rather than inferred from the
+  // SQL text. The consoles were keyed on the text itself, which got both ends
+  // wrong: clicking the same walkthrough twice produced the same key, so it
+  // silently failed to reload the script after the user had edited the
+  // console; and any statement that changed which table comes first (a DROP,
+  // or a CREATE that takes the lead) rewrote both keys and threw away typed
+  // SQL and results in the one workspace whose whole point is holding two
+  // sessions in an interleaved state while you look at them.
+  //
+  // Two events are legitimate: a walkthrough is loaded, and the schema arrives
+  // and turns bob's placeholder SELECT into the real INSERT. Nothing else.
+  const generation = scripts
+    ? `script-${scriptVersion}`
+    : detail.data
+      ? "schema"
+      : "blank";
 
   return (
     <div className="flex min-h-0 w-full flex-col gap-2 overflow-y-auto">
@@ -76,7 +106,7 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
         title="MVCC"
         subtitle={
           sessions.data
-            ? `${formatCount(sessions.data.sessions.length)} session(s)`
+            ? plural(sessions.data.sessions.length, "session")
             : undefined
         }
         actions={
@@ -92,46 +122,42 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
           </Button>
         }
       >
-        {sessions.isPending ? (
-          <Spinner label="Reading the sessions" />
-        ) : sessions.isError ? (
-          <ErrorNotice
-            error={sessions.error}
-            onRetry={() => void sessions.refetch()}
-          />
-        ) : (
-          <>
-            <dl className="grid grid-cols-3 gap-x-4 gap-y-2 p-3 font-mono text-[11px]">
-              <Stat
-                label="frozen xid"
-                value={formatCount(sessions.data.frozen_xid)}
-                hint="Ids below this committed before this process started. ChenDB's entire commit log, in one number, possible only because a rollback here physically removes the work."
-              />
-              <Stat
-                label="next xid"
-                value={formatCount(sessions.data.next_xid)}
-              />
-              <Stat
-                label="vacuum horizon"
-                value={formatCount(sessions.data.oldest_snapshot_xmin)}
-                hint="The oldest open snapshot. Nothing deleted at or above this can be reclaimed. A long-running transaction holds it down, which is the same mechanism behind PostgreSQL's most common 'why is my disk full'."
-              />
-            </dl>
-            {vacuum.data ? (
-              <p className="text-muted border-t border-[var(--border-subtle)] px-3 py-2 font-mono text-[11px]">
-                {vacuum.data.message}
-              </p>
-            ) : null}
-            {vacuum.isError ? (
-              <div className="px-3 pb-3">
-                <ErrorNotice error={vacuum.error} />
-              </div>
-            ) : null}
-          </>
-        )}
+        <QueryState query={sessions} loading="Reading the sessions">
+          {(data) => (
+            <>
+              <dl className="grid grid-cols-3 gap-x-4 gap-y-2 p-3">
+                <Field
+                  label="frozen xid"
+                  value={formatCount(data.frozen_xid)}
+                  title="Ids below this committed before this process started. ChenDB's entire commit log, in one number, possible only because a rollback here physically removes the work."
+                />
+                <Field label="next xid" value={formatCount(data.next_xid)} />
+                <Field
+                  label="vacuum horizon"
+                  value={formatCount(data.oldest_snapshot_xmin)}
+                  title="The oldest open snapshot. Nothing deleted at or above this can be reclaimed. A long-running transaction holds it down, which is the same mechanism behind PostgreSQL's most common 'why is my disk full'."
+                />
+              </dl>
+              {vacuum.data ? (
+                <p className="text-muted border-t border-subtle px-3 py-2 font-mono text-dense">
+                  {vacuum.data.message}
+                </p>
+              ) : null}
+              {vacuum.isError ? (
+                <div className="px-3 pb-3">
+                  <ErrorNotice error={vacuum.error} />
+                </div>
+              ) : null}
+            </>
+          )}
+        </QueryState>
       </Panel>
 
-      <Panel className="shrink-0" title="Walkthroughs" subtitle={table}>
+      <Panel
+        className="shrink-0"
+        title="Walkthroughs"
+        subject={table ?? undefined}
+      >
         <div className="space-y-2 p-3">
           <div className="flex flex-wrap gap-1.5">
             {/* Disabled rather than hidden while the schema loads, and
@@ -147,6 +173,7 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
                       alice: walkthrough.alice,
                       bob: walkthrough.bob,
                     });
+                    setScriptVersion((n) => n + 1);
                   }}
                 >
                   {walkthrough.label}
@@ -160,7 +187,7 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
               </Button>
             )}
           </div>
-          <p className="text-muted text-[11px]">
+          <p className="text-muted text-dense">
             {note ??
               "Each of these loads a statement into both consoles. You run them, in the order the hint gives, because the order is the thing being demonstrated."}
           </p>
@@ -178,7 +205,7 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
           first={
             <div className="min-h-0 w-full pr-1">
               <SessionConsole
-                key={`${ALICE}-${aliceSql}`}
+                key={`${ALICE}-${generation}`}
                 databaseId={databaseId}
                 session={ALICE}
                 info={byName.get(ALICE)}
@@ -189,7 +216,7 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
           second={
             <div className="min-h-0 w-full pl-1">
               <SessionConsole
-                key={`${BOB}-${bobSql}`}
+                key={`${BOB}-${generation}`}
                 databaseId={databaseId}
                 session={BOB}
                 info={byName.get(BOB)}
@@ -200,43 +227,31 @@ export function ConcurrencyWorkspace({ databaseId }: { databaseId: string }) {
         />
       </div>
 
-      <Panel
-        className="min-h-[160px] shrink-0"
-        title="Locks"
-        subtitle="writers only; a reader takes none"
-      >
-        {locks.isPending ? (
-          <Spinner label="Reading the lock table" />
-        ) : locks.isError ? (
-          <ErrorNotice error={locks.error} />
-        ) : (
-          <>
-            <LockCounters locks={locks.data} />
-            <div className="border-t border-[var(--border-subtle)]">
-              <LockTable locks={locks.data} />
-            </div>
-          </>
-        )}
-      </Panel>
-    </div>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div title={hint}>
-      <dt className="text-muted text-[10px] tracking-wide uppercase">
-        {label}
-      </dt>
-      <dd className="tabular-nums">{value}</dd>
+      {/*
+        The minimum height sits on a wrapper rather than on the Panel. `cn` is
+        a plain join with no Tailwind conflict resolution, and Panel's own base
+        string carries `min-h-0`, so `min-h-[160px]` passed as a className only
+        wins because Tailwind happens to emit it later in the stylesheet. That
+        is the same wrapper the WAL and transaction workspaces already use.
+      */}
+      <div className="flex min-h-[160px] shrink-0 flex-col">
+        <Panel
+          className="flex-1"
+          title="Locks"
+          subtitle="writers only; a reader takes none"
+        >
+          <QueryState query={locks} loading="Reading the lock table">
+            {(data) => (
+              <>
+                <LockCounters locks={data} />
+                <div className="border-t border-subtle">
+                  <LockTable locks={data} />
+                </div>
+              </>
+            )}
+          </QueryState>
+        </Panel>
+      </div>
     </div>
   );
 }

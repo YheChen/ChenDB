@@ -10,8 +10,8 @@ NPM     := npm --prefix visualizer
 
 .DEFAULT_GOAL := help
 .PHONY: help install engine server ui test test-engine test-api test-ui \
-        lint typecheck bench bench-all example examples types types-check \
-        demo-sql wasm ci clean
+        lint lint-py lint-ui ui-ci typecheck bench bench-all example examples \
+        types types-check demo-sql wasm ci clean
 
 help:  ## Show this help
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
@@ -36,12 +36,26 @@ ui:  ## Start the visualizer on localhost:5173
 wasm:  ## Build and serve the browser-only build (engine included, no server)
 	$(NPM) run preview:wasm
 
-ci: lint typecheck types-check test examples  ## Everything CI runs, in the same order
+# One prerequisite per CI job, so nothing runs twice and nothing is missed:
+# `examples` stands in for the engine job (it runs them on $(PYTHON) rather
+# than the venv, which is that job's whole point), the three after it are the
+# python job, and `ui-ci` is the frontend job entire. This line used to
+# promise the same thing while quietly omitting both Vite builds and the WASM
+# manifest assertions, which are the two steps most likely to fail and were
+# the two nobody could run. `lint-py` rather than `lint`, and `test-engine`
+# rather than `test`, because `ui-ci` already carries the frontend's linter,
+# formatter and tests.
+ci: examples lint-py test-engine types-check ui-ci  ## Everything the three CI jobs run
 
 test: test-engine test-ui  ## Run every test
 
+# CHENDB_REQUIRE_NODE turns the demo-SQL guard's "node is missing, skip" into
+# a failure, as CI does. `make install` installs the frontend too, so anyone
+# who can reach this target already has node, and a guard that goes quiet
+# locally is a demo button that ships broken. A bare `pytest` still skips,
+# which is what that branch was written for.
 test-engine:  ## Python tests (engine, API, recovery)
-	$(BIN)/python -m pytest -q
+	CHENDB_REQUIRE_NODE=1 $(BIN)/python -m pytest -q
 
 test-api:  ## API and WebSocket tests only
 	$(BIN)/python -m pytest -q tests/integration
@@ -52,9 +66,18 @@ test-ui:  ## Frontend component tests
 demo-sql:  ## Print every SQL statement the visualizer's buttons produce
 	node scripts/emit_demo_sql.ts
 
-lint:  ## Ruff over the Python sources
+lint: lint-py lint-ui  ## Every linter and formatter, both languages
+
+lint-py:  ## Ruff over the Python sources
 	$(BIN)/ruff check engine tests benchmarks examples scripts visualizer/src/lib
 	$(BIN)/ruff format --check engine tests benchmarks examples scripts visualizer/src/lib
+
+lint-ui:  ## ESLint and Prettier over the frontend
+	$(NPM) run lint
+	$(NPM) run format:check
+
+ui-ci:  ## Everything CI's frontend job runs, including both builds
+	$(NPM) run ci
 
 typecheck:  ## TypeScript typecheck
 	$(NPM) run typecheck

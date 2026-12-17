@@ -1,35 +1,59 @@
 /**
  * The workspace shell.
  *
- *   ┌──────────────────────────────────────────────────────────┐
- *   │ database · trace level · engine state                    │
- *   ├──────────────────────────────────────────────────────────┤
- *   │ [ Storage ] [ SQL ]                          ← workspaces │
- *   ├──────────────────────────────────────────────────────────┤
- *   │                                                          │
- *   │  Storage:   Schema · Rows │ Disk map │ Page inspector     │
- *   │  SQL:       Editor        │ Tokens / AST                  │
- *   │  Execution: Editor        │ Plan · Results · Step controls│
- *   │  Indexes:   Index list    │ Point lookup · B+ tree        │
- *   │  Buffer:    Counters      │ Workloads │ Frame grid        │
- *   │  Txns:      BEGIN/COMMIT  │ Undo log  │ Timeline          │
- *   │  WAL:       Checkpoint/Crash │ Recovery │ The log           │
- *   │  MVCC:      two consoles     │ Locks    │ wait-for graph    │
- *   │                                                          │
- *   ├──────────────────────────────────────────────────────────┤
- *   │ Event timeline (shared by every workspace)               │
- *   └──────────────────────────────────────────────────────────┘
+ *   ┌────────────────────────────────────────────────────────────────────┐
+ *   │ database · trace level · engine state                              │
+ *   ├────────────────────────────────────────────────────────────────────┤
+ *   │ [ Storage ] [ SQL ] [ Execution ] … [ MVCC ]          ← workspaces │
+ *   ├────────────────────────────────────────────────────────────────────┤
+ *   │                                                                    │
+ *   │  Storage:   Catalog · Table · Rows │ Disk map │ Page inspector     │
+ *   │  SQL:       Editor                 │ Tokens / AST                  │
+ *   │  Execution: Editor                 │ Plan · Results · Step controls│
+ *   │  Indexes:   Index list             │ Point lookup · B+ tree        │
+ *   │  Buffer:    Counters               │ Workloads │ Frame grid        │
+ *   │  Txns:      BEGIN/COMMIT           │ Undo log │ Timeline           │
+ *   │  WAL:       Checkpoint/Crash       │ Recovery │ The log            │
+ *   │  MVCC:      Two consoles           │ Locks │ Wait-for graph        │
+ *   │                                                                    │
+ *   ├────────────────────────────────────────────────────────────────────┤
+ *   │ Event timeline (shared by every workspace)                         │
+ *   └────────────────────────────────────────────────────────────────────┘
  *
  * A workspace tab appears only when `/health` says its feature exists. The SQL
  * tab was absent in Milestone 1 and appears in Milestone 2, Execution in
- * Milestone 3, Indexes in Milestone 5; later milestones add Plan, Buffer pool,
- * Transactions and WAL the same way. Nothing is ever shown greyed out for a
- * feature the engine does not have.
+ * Milestone 3, Indexes in Milestone 5; later milestones add the buffer pool,
+ * transactions, the WAL and MVCC the same way. There has never been a Plan
+ * tab, which that sentence used to list: the plan tree lives inside Execution.
+ * Nothing is ever shown greyed out for a feature the engine does not have.
+ *
+ * ## Which selections are state and which are derived
+ *
+ * The open database and the selected table are *preferences*: what the visitor
+ * last asked for, restored from storage. What is actually on screen has to
+ * agree with the server, and the two are not the same thing, because a table
+ * can be dropped and a database can be deleted while a name for it sits in
+ * this browser.
+ *
+ * `activeTable` is therefore derived during render rather than corrected by an
+ * effect. The effect version committed one frame holding a name the catalog no
+ * longer had, and in that frame the detail and record panels mounted queries
+ * for it and fired a request that could only 404. Switching database hit this
+ * every time, because the remembered table belongs to the database you left.
+ *
+ * `databaseId` deliberately stays an effect, and the difference is worth
+ * writing down. It has writers that legitimately run ahead of the server's
+ * list: the first-run seed below, and the create form in the top bar, both of
+ * which name a database the list query has not refetched yet. Derived against
+ * a stale list, a database created a moment ago is "not in the list", so the
+ * selection would snap to some other database and then back again once the
+ * refetch landed. An effect that only ever fills a gap has no such flicker.
  */
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { SplitPane } from "@/components/SplitPane";
-import { cn } from "@/lib/format";
+import { TabList, tabPanelProps } from "@/components/Tabs";
 import {
   CatalogPanel,
   TableDetailPanel,
@@ -55,11 +79,17 @@ import {
 } from "@/hooks/useEngine";
 import { useEventStream } from "@/hooks/useEventStream";
 import { useTheme } from "@/hooks/useTheme";
+import {
+  STORAGE_KEYS,
+  readOneOf,
+  readStored,
+  writeStored,
+} from "@/lib/storage";
 import type { TraceLevelName } from "@/lib/api";
+import type { CatalogResponse } from "@/types/api";
 
-const DATABASE_KEY = "chendb.database";
-const WORKSPACE_KEY = "chendb.workspace";
-const TABLE_KEY = "chendb.table";
+/** Shared by the tablist and the region it controls, so the ids line up. */
+const TABS_ID = "workspace";
 
 type WorkspaceId =
   | "storage"
@@ -82,25 +112,29 @@ const WORKSPACES: { id: WorkspaceId; label: string; feature: string }[] = [
   { id: "mvcc", label: "MVCC", feature: "mvcc" },
 ];
 
+const WORKSPACE_IDS = WORKSPACES.map((entry) => entry.id);
+
 export function ExplorerPage() {
   const [databaseId, setDatabaseId] = useState<string | null>(() =>
-    read(DATABASE_KEY),
+    readStored(STORAGE_KEYS.database),
   );
   const [workspace, setWorkspace] = useState<WorkspaceId>(
-    () => (read(WORKSPACE_KEY) as WorkspaceId | null) ?? "storage",
+    // Validated rather than cast. The tab set has grown from two to eight, so
+    // any browser that visited an older build may be holding an id that is no
+    // longer a `WorkspaceId`, and a cast would put it in a variable typed as
+    // one and surface later as a tablist with nothing selected.
+    () => readOneOf(STORAGE_KEYS.workspace, WORKSPACE_IDS) ?? "storage",
   );
   const [selectedPageId, setSelectedPageId] = useState<number | null>(null);
   const [selectedTable, setSelectedTable] = useState<string | null>(() =>
-    read(TABLE_KEY),
+    readStored(STORAGE_KEYS.table),
   );
-  const [paused, setPaused] = useState(false);
   const [theme] = useTheme();
 
   const health = useHealth();
   const databases = useDatabases();
   const database = useDatabase(databaseId);
   const catalog = useCatalog(databaseId);
-  const stream = useEventStream(databaseId, { paused });
 
   // Fall back to the first available database when none is chosen, or when the
   // remembered one has been deleted.
@@ -122,30 +156,27 @@ export function ExplorerPage() {
   // the sample meant to delete it, and a ref rather than state because two
   // renders before the mutation settles would otherwise create it twice.
   const seedAttempted = useRef(false);
-  const seedSample = useSeedSampleDatabase();
+  // `mutate`, not the whole mutation, the way `ExecutionWorkspace` takes it:
+  // TanStack hands back a fresh result object on every state change, so
+  // `[databases.data, seedSample]` listed a value that changes on each render
+  // while reading as though the seed tracked the database list alone. Nothing
+  // went wrong, because the ref above already holds this to one attempt, but
+  // the list was not true and the ref was the only thing making that safe.
+  const { mutate: seedSample } = useSeedSampleDatabase();
   useEffect(() => {
     if (!databases.data || seedAttempted.current) return;
     seedAttempted.current = true;
     if (databases.data.databases.length > 0) return;
-    seedSample.mutate(undefined, {
-      onSuccess: (id) => setDatabaseId(id),
-    });
+    seedSample(undefined, { onSuccess: (id) => setDatabaseId(id) });
   }, [databases.data, seedSample]);
 
-  useEffect(() => write(DATABASE_KEY, databaseId), [databaseId]);
-  useEffect(() => write(WORKSPACE_KEY, workspace), [workspace]);
-  useEffect(() => write(TABLE_KEY, selectedTable), [selectedTable]);
+  const activeTable = resolveTable(catalog.data, selectedTable);
 
-  // Select the first table automatically, and drop a selection whose table has
-  // gone away, otherwise the detail panel shows a stale 404.
-  useEffect(() => {
-    if (!catalog.data) return;
-    const names = catalog.data.tables.map((table) => table.name);
-    const systemNames = catalog.data.system_tables.map((table) => table.name);
-    if (selectedTable && [...names, ...systemNames].includes(selectedTable))
-      return;
-    setSelectedTable(names[0] ?? null);
-  }, [catalog.data, selectedTable]);
+  useEffect(() => writeStored(STORAGE_KEYS.database, databaseId), [databaseId]);
+  useEffect(() => writeStored(STORAGE_KEYS.workspace, workspace), [workspace]);
+  // The derived name, not the remembered one: it is what the visitor is
+  // looking at, and it is what they should come back to.
+  useEffect(() => writeStored(STORAGE_KEYS.table, activeTable), [activeTable]);
 
   // Default to the meta page: it is the most instructive page in the file, and
   // an empty inspector on arrival teaches nothing. Keyed on the database only,
@@ -153,12 +184,41 @@ export function ExplorerPage() {
   // keeps whatever page is selected.
   useEffect(() => setSelectedPageId(databaseId ? 0 : null), [databaseId]);
 
+  // Jump to the Storage tab so the click actually shows the page: the
+  // inspector lives there, and a click that silently changed hidden state
+  // would read as broken. That rule was written down once, as a comment on
+  // the indexes branch, and then honoured by four branches out of five. The
+  // one that missed was Execution, which is where you land after running a
+  // query, so its link-styled row ids were the ones most likely to be clicked
+  // and the ones that did nothing. One definition, above all five callers, is
+  // what stops the sixth from missing it too.
+  const inspectPage = useCallback((pageId: number) => {
+    setSelectedPageId(pageId);
+    setWorkspace("storage");
+  }, []);
+
   const features = health.data?.features ?? {};
   const available = WORKSPACES.filter(
     (entry) => features[entry.feature] !== false,
   );
   const traceLevel = (database.data?.trace_level ??
     "STORAGE") as TraceLevelName;
+
+  // A remembered workspace whose feature this build does not have must not
+  // render: the tab for it is already hidden, and showing the panels anyway
+  // would be the one thing this shell promises never to do. Falling back to
+  // the first available tab rather than to "storage" keeps `shown` a workspace
+  // that has a tab, which is what the panel's `aria-labelledby` points at.
+  const shown = available.some((entry) => entry.id === workspace)
+    ? workspace
+    : (available[0]?.id ?? "storage");
+  const shownLabel =
+    WORKSPACES.find((entry) => entry.id === shown)?.label ?? "Workspace";
+
+  // The tabs are what make the region a tabpanel. With one workspace there is
+  // no tablist, so there is no tab for `aria-labelledby` to point at either.
+  const hasTabs = available.length > 1;
+  const panelProps = hasTabs ? tabPanelProps(TABS_ID, shown) : {};
 
   return (
     <div className="flex h-full flex-col gap-2 p-2">
@@ -168,111 +228,141 @@ export function ExplorerPage() {
         traceLevel={traceLevel}
       />
 
-      {available.length > 1 ? (
-        <nav
-          role="tablist"
-          aria-label="Workspace"
-          className="surface flex shrink-0 gap-1 rounded-lg border px-2 py-1.5"
-        >
-          {available.map((entry) => (
-            <button
-              key={entry.id}
-              role="tab"
-              type="button"
-              aria-selected={workspace === entry.id}
-              onClick={() => setWorkspace(entry.id)}
-              className={cn(
-                "rounded px-3 py-1 text-xs font-medium transition-colors",
-                workspace === entry.id
-                  ? "bg-[var(--accent)] text-white"
-                  : "hover:bg-[var(--surface-sunken)]",
-              )}
-            >
-              {entry.label}
-            </button>
-          ))}
-        </nav>
-      ) : null}
+      <main className="flex min-h-0 flex-1 flex-col gap-2">
+        {hasTabs ? (
+          <TabList
+            label="Workspace"
+            idBase={TABS_ID}
+            items={available}
+            value={shown}
+            onChange={setWorkspace}
+            className="surface shrink-0 rounded-lg border px-2 py-1.5"
+            tabClassName="px-3 py-1 text-xs"
+          />
+        ) : null}
 
-      <SplitPane
-        direction="vertical"
-        initialPercent={66}
-        minPercent={30}
-        maxPercent={85}
-        label="Resize the workspace against the event timeline"
-        className="min-h-0 flex-1"
-        first={
-          workspace === "mvcc" && databaseId ? (
-            <ConcurrencyWorkspace databaseId={databaseId} />
-          ) : workspace === "wal" && databaseId ? (
-            <WalWorkspace
-              databaseId={databaseId}
-              onSelectPage={(pageId) => {
-                setSelectedPageId(pageId);
-                setWorkspace("storage");
-              }}
-            />
-          ) : workspace === "transactions" && databaseId ? (
-            <TransactionWorkspace
-              databaseId={databaseId}
-              onSelectPage={(pageId) => {
-                setSelectedPageId(pageId);
-                setWorkspace("storage");
-              }}
-            />
-          ) : workspace === "buffer" && databaseId ? (
-            <BufferWorkspace
-              databaseId={databaseId}
-              onSelectPage={(pageId) => {
-                setSelectedPageId(pageId);
-                setWorkspace("storage");
-              }}
-            />
-          ) : workspace === "indexes" && databaseId ? (
-            <IndexWorkspace
-              databaseId={databaseId}
-              onSelectPage={(pageId) => {
-                // Jump to the Storage tab so the click actually shows the page:
-                // the inspector lives there, and a click that silently changed
-                // hidden state would read as broken.
-                setSelectedPageId(pageId);
-                setWorkspace("storage");
-              }}
-            />
-          ) : workspace === "execution" && databaseId ? (
-            <ExecutionWorkspace
-              databaseId={databaseId}
-              theme={theme}
-              onSelectPage={setSelectedPageId}
-            />
-          ) : workspace === "sql" && databaseId ? (
-            <SqlWorkspace databaseId={databaseId} theme={theme} />
-          ) : (
-            <StorageWorkspace
-              databaseId={databaseId}
-              selectedTable={selectedTable}
-              onSelectTable={setSelectedTable}
-              selectedPageId={selectedPageId}
-              onSelectPage={setSelectedPageId}
-            />
-          )
-        }
-        second={
-          <div className="min-h-0 w-full pt-1">
-            <EventTimeline
-              events={stream.events}
-              connection={stream.connection}
-              droppedByServer={stream.droppedByServer}
-              droppedByClient={stream.droppedByClient}
-              totalReceived={stream.totalReceived}
-              paused={paused}
-              onTogglePause={() => setPaused((current) => !current)}
-              onClear={stream.clear}
-            />
-          </div>
-        }
-      />
+        <SplitPane
+          direction="vertical"
+          initialPercent={66}
+          minPercent={30}
+          maxPercent={85}
+          label="Resize the workspace against the event timeline"
+          className="min-h-0 flex-1"
+          first={
+            <div {...panelProps} className="flex min-h-0 w-full">
+              {/*
+                Keyed on what is on screen, so switching workspace or database
+                remounts the boundary. A crash caused by one page's bytes or
+                one database's catalog then clears itself the moment the user
+                navigates away from it, which is the move they would try first
+                anyway.
+              */}
+              <ErrorBoundary key={`${shown}:${databaseId}`} label={shownLabel}>
+                {shown === "mvcc" && databaseId ? (
+                  <ConcurrencyWorkspace databaseId={databaseId} />
+                ) : shown === "wal" && databaseId ? (
+                  <WalWorkspace
+                    databaseId={databaseId}
+                    onSelectPage={inspectPage}
+                  />
+                ) : shown === "transactions" && databaseId ? (
+                  <TransactionWorkspace
+                    databaseId={databaseId}
+                    onSelectPage={inspectPage}
+                  />
+                ) : shown === "buffer" && databaseId ? (
+                  <BufferWorkspace
+                    databaseId={databaseId}
+                    selectedPageId={selectedPageId}
+                    onSelectPage={inspectPage}
+                  />
+                ) : shown === "indexes" && databaseId ? (
+                  <IndexWorkspace
+                    databaseId={databaseId}
+                    onSelectPage={inspectPage}
+                  />
+                ) : shown === "execution" && databaseId ? (
+                  <ExecutionWorkspace
+                    databaseId={databaseId}
+                    theme={theme}
+                    onSelectPage={inspectPage}
+                  />
+                ) : shown === "sql" && databaseId ? (
+                  <SqlWorkspace databaseId={databaseId} theme={theme} />
+                ) : (
+                  <StorageWorkspace
+                    databaseId={databaseId}
+                    selectedTable={activeTable}
+                    onSelectTable={setSelectedTable}
+                    selectedPageId={selectedPageId}
+                    onSelectPage={setSelectedPageId}
+                  />
+                )}
+              </ErrorBoundary>
+            </div>
+          }
+          second={
+            <div className="min-h-0 w-full pt-1">
+              <ErrorBoundary label="Event timeline">
+                <TimelinePane databaseId={databaseId} />
+              </ErrorBoundary>
+            </div>
+          }
+        />
+      </main>
     </div>
+  );
+}
+
+/**
+ * The table actually on screen, which is not always the one that was asked
+ * for. Until the catalog arrives the remembered name is the best guess there
+ * is, and guessing it is what lets the detail and record panels start fetching
+ * in parallel with the catalog rather than a round trip behind it.
+ *
+ * A system table counts as present, so a visitor parked on one stays there,
+ * but the fallback picks a user table: landing in the engine's own bookkeeping
+ * is not where anybody wants to start.
+ */
+function resolveTable(
+  catalog: CatalogResponse | undefined,
+  remembered: string | null,
+): string | null {
+  if (!catalog) return remembered;
+  const known = [...catalog.tables, ...catalog.system_tables];
+  if (remembered && known.some((table) => table.name === remembered)) {
+    return remembered;
+  }
+  return catalog.tables[0]?.name ?? null;
+}
+
+/**
+ * The event stream, and the state it produces, live down here rather than at
+ * the page root.
+ *
+ * The hook batches arriving events and flushes them on a 100 ms timer, so its
+ * setters fire ten times a second for as long as the engine is doing anything
+ * at all, which is precisely while the user is reading something expensive.
+ * Held at the root, those ten renders a second reached every panel on screen,
+ * the Monaco wrapper and the plan tree included, since nothing in this tree is
+ * memoized. Held here they reach the timeline and stop. Nothing else ever read
+ * `stream`, so this is a move rather than a rewrite.
+ */
+function TimelinePane({ databaseId }: { databaseId: string | null }) {
+  const [paused, setPaused] = useState(false);
+  const stream = useEventStream(databaseId, { paused });
+
+  return (
+    <EventTimeline
+      events={stream.events}
+      connection={stream.connection}
+      droppedByServer={stream.droppedByServer}
+      droppedByClient={stream.droppedByClient}
+      totalReceived={stream.totalReceived}
+      paused={paused}
+      onTogglePause={() => setPaused((current) => !current)}
+      onClear={stream.clear}
+    />
   );
 }
 
@@ -341,28 +431,22 @@ function StorageWorkspace({
           }
           second={
             <div className="min-h-0 w-full pl-1">
-              <PageInspector databaseId={databaseId} pageId={selectedPageId} />
+              {/*
+                Its own boundary because it is the one panel that renders
+                whatever bytes happen to be on the page: an unrecognised page
+                type or a half-written slot directory is a plausible crash,
+                and it should not take the catalog and the disk map with it.
+              */}
+              <ErrorBoundary label="Page inspector">
+                <PageInspector
+                  databaseId={databaseId}
+                  pageId={selectedPageId}
+                />
+              </ErrorBoundary>
             </div>
           }
         />
       }
     />
   );
-}
-
-function read(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-
-function write(key: string, value: string | null): void {
-  try {
-    if (value) localStorage.setItem(key, value);
-    else localStorage.removeItem(key);
-  } catch {
-    // Storage may be unavailable; selections still work this session.
-  }
 }

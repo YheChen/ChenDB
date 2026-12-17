@@ -56,9 +56,11 @@ SEED_ROWS = [
 def _emit() -> dict:
     """Ask Node to evaluate the catalogue module and hand back its statements.
 
-    Node 22.6+ strips TypeScript types natively, so this needs no bundler, no
+    Node strips TypeScript types natively, so this needs no bundler, no
     transpiler and no new dependency, which matters, because a guard that is
-    expensive to run is a guard that gets turned off.
+    expensive to run is a guard that gets turned off. Unflagged, which is
+    22.18 and up: 22.6 had it behind --experimental-strip-types, and the
+    command below passes no flags.
     """
     if shutil.which("node") is None:  # pragma: no cover - CI always has node
         message = "node is not installed; the demo-SQL catalogue cannot be read"

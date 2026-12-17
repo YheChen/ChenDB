@@ -17,7 +17,7 @@
  */
 
 import { Badge, EmptyState } from "@/components/primitives";
-import { formatCount, formatDuration } from "@/lib/format";
+import { formatCount, formatDuration, plural } from "@/lib/format";
 import type { RecoveryReportModel } from "@/types/api";
 
 export function RecoveryPanel({ report }: { report: RecoveryReportModel }) {
@@ -31,14 +31,14 @@ export function RecoveryPanel({ report }: { report: RecoveryReportModel }) {
   }
 
   return (
-    <div className="space-y-3 p-3 text-[11px]">
+    <div className="space-y-3 p-3 text-dense">
       <p className="font-mono">{report.summary}</p>
 
       <div className="space-y-2">
         <Phase
           name="analysis"
           ns={report.phase_ns.analysis ?? 0}
-          detail={`${formatCount(report.records_scanned)} record(s) scanned`}
+          detail={`${plural(report.records_scanned, "record")} scanned`}
         >
           <span className="text-muted">
             {report.winners.length > 0 ? (
@@ -49,7 +49,14 @@ export function RecoveryPanel({ report }: { report: RecoveryReportModel }) {
             {report.losers.length > 0 ? (
               <>
                 {" · "}
-                <span className="text-red-600 dark:text-red-400">
+                {/* The app's one failure red, the one BADGE_TONES.danger and
+                    ErrorNotice carry. This was a shade away from all of them,
+                    and the margin went with the disagreement: measured on the
+                    raised surface this renders on, red-600 is 4.77:1 against
+                    the 4.5:1 that 11px needs, and 4.25:1 the first time one of
+                    these rows lands on a sunken one. red-700 reads 6.42 and
+                    5.72. */}
+                <span className="text-red-700 dark:text-red-300">
                   interrupted {report.losers.map((id) => `#${id}`).join(", ")}
                 </span>
               </>

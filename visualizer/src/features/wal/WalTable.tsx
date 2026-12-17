@@ -17,13 +17,27 @@
  * file that is otherwise strictly chronological.
  */
 
-import { Badge, EmptyState, type BadgeTone } from "@/components/primitives";
-import { cn, formatBytes, formatCount } from "@/lib/format";
+import {
+  Badge,
+  EmptyState,
+  Field,
+  type BadgeTone,
+} from "@/components/primitives";
+import {
+  cn,
+  formatBytes,
+  formatCount,
+  formatDuration,
+  formatPercent,
+} from "@/lib/format";
 import type { WalRecordModel, WalResponse } from "@/types/api";
 
 const TYPE_TONE: Record<string, BadgeTone> = {
   update: "neutral",
-  commit: "heap",
+  // `ok`, not the `heap` alias it used to carry: a commit record is a settled
+  // outcome, and naming it after a page type only worked because the two
+  // happen to share a hue.
+  commit: "ok",
   abort: "danger",
   checkpoint: "accent",
 };
@@ -57,21 +71,48 @@ export function WalTable({
   return (
     <div className="min-h-0 overflow-auto">
       {hidden > 0 ? (
-        <p className="text-muted bg-[var(--surface-sunken)] px-2 py-1 text-[10px]">
+        <p className="text-muted bg-surface-sunken px-2 py-1 text-label">
           Showing the last {formatCount(wal.records.length)} of{" "}
           {formatCount(wal.total_records)} records.
         </p>
       ) : null}
-      <table className="w-full border-collapse font-mono text-[11px]">
-        <thead className="bg-[var(--surface-sunken)] sticky top-0">
+      <table className="w-full border-collapse font-mono text-dense">
+        {/* A <table> takes its accessible name from a caption and this one had
+            none, so it announced as "table" with nothing to say which. Off
+            screen because the panel header directly above already says it
+            there, and a second visible title would be noise. */}
+        <caption className="sr-only">
+          The write-ahead log, oldest record first
+        </caption>
+        <thead className="sticky top-0 bg-surface-sunken">
+          {/* Lowercase, which is what the diagram at the top of this file has
+              shown all along. The rendered header had drifted to Title Case
+              and then half-way back: six Title Case cells and then "↩ prev". */}
           <tr className="text-muted text-left">
-            <th className="px-2 py-1 font-medium">LSN</th>
-            <th className="px-2 py-1 font-medium">Txn</th>
-            <th className="px-2 py-1 font-medium">Type</th>
-            <th className="px-2 py-1 font-medium">Page</th>
-            <th className="px-2 py-1 font-medium">Size</th>
-            <th className="px-2 py-1 font-medium">Undo</th>
-            <th className="px-2 py-1 font-medium">↩ prev</th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              LSN
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              txn
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              type
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              page
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              size
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              undo
+            </th>
+            <th scope="col" className="px-2 py-1 font-medium">
+              {/* The arrow is drawn, not read: with scope= in place a reader
+                  announces this header once per row, and "leftwards arrow with
+                  hook" seven times is not help. */}
+              <span aria-hidden="true">↩ </span>prev
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -86,13 +127,15 @@ export function WalTable({
         </tbody>
       </table>
       {wal.truncated_tail ? (
-        <p className="px-2 py-1 text-[10px] text-amber-600 dark:text-amber-400">
+        // amber-700, not the -600 this started as: at 10px the bar is 4.5:1,
+        // and -600 reads 3.19:1 on the light surface against -700's 5.02:1.
+        <p className="px-2 py-1 text-label text-amber-700 dark:text-amber-400">
           The last record in the file is incomplete. The process died part-way
           through writing it. Recovery stops here, which is correct.
         </p>
       ) : null}
       {wal.buffered_bytes > 0 ? (
-        <p className="text-muted px-2 py-1 text-[10px]">
+        <p className="text-muted px-2 py-1 text-label">
           …and {formatBytes(wal.buffered_bytes)} still staged in memory, not yet
           written. A crash right now would lose exactly that much.
         </p>
@@ -112,13 +155,7 @@ function Row({
 }) {
   const isUpdate = record.record_type === "update";
   return (
-    <tr
-      className={cn(
-        "border-t border-[var(--border-subtle)]",
-        !durable && "opacity-60",
-      )}
-      title={durable ? undefined : "Staged in memory, not on the disk yet"}
-    >
+    <tr className={cn("border-t border-subtle", !durable && "opacity-60")}>
       <td className="text-muted px-2 py-1 tabular-nums">{record.lsn}</td>
       <td className="px-2 py-1 tabular-nums">
         {record.transaction_id === 0 ? (
@@ -133,16 +170,32 @@ function Row({
         )}
       </td>
       <td className="px-2 py-1">
-        <Badge tone={TYPE_TONE[record.record_type] ?? "neutral"}>
-          {record.record_type}
-        </Badge>
+        <span className="flex flex-wrap items-center gap-1">
+          <Badge tone={TYPE_TONE[record.record_type] ?? "neutral"}>
+            {record.record_type}
+          </Badge>
+          {/*
+            "This record would be lost in a crash right now" is the one fact
+            this panel exists to carry, and it used to travel entirely on a
+            60% opacity plus a title= on the <tr>. Neither is a channel: title
+            on a non-interactive row is announced by nothing, reachable by no
+            keyboard and absent on touch, and opacity is weight rather than
+            information. So the word is here, and the opacity stays as
+            reinforcement rather than as the message.
+          */}
+          {durable ? null : (
+            <Badge tone="warn" title="Not on the disk yet; an fsync away">
+              staged
+            </Badge>
+          )}
+        </span>
       </td>
       <td className="px-2 py-1">
         {isUpdate && onSelectPage ? (
           <button
             type="button"
             onClick={() => onSelectPage(record.page_id)}
-            className="text-[var(--accent)] hover:underline"
+            className="text-accent hover:underline"
             title="Open this page in the inspector"
           >
             {record.page_id}
@@ -185,66 +238,54 @@ export function WalCounters({ wal }: { wal: WalResponse }) {
       : 0;
 
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 p-3 font-mono text-[11px] sm:grid-cols-4">
-      <Stat
+    <dl className="grid grid-cols-2 gap-x-4 gap-y-2 p-3 sm:grid-cols-4">
+      <Field
         label="log size"
         value={formatBytes(wal.size_bytes)}
-        hint="On disk. A checkpoint takes this to zero."
+        title="On disk. A checkpoint takes this to zero."
       />
-      <Stat
+      <Field
         label="records"
         value={formatCount(wal.total_records)}
-        hint="In the file right now, not since the handle opened"
+        title="In the file right now, not since the handle opened"
       />
-      <Stat
+      <Field
         label="fsync"
+        // formatDuration, not a hand-divided microsecond figure: the unit has
+        // to scale. An SSD hides the difference, but a mean sync of 8.2 ms on
+        // a loaded container rendered "8200 µs" here while the recovery panel
+        // one screen up printed "8.20 ms" for the same kind of measurement.
         value={
-          wal.stats.syncs > 0
-            ? `${(wal.stats.mean_sync_ns / 1000).toFixed(0)} µs`
-            : "—"
+          wal.stats.syncs > 0 ? formatDuration(wal.stats.mean_sync_ns) : "—"
         }
-        hint="Average, over every commit. This is the expensive call."
+        title="Average, over every commit. This is the expensive call."
       />
-      <Stat
+      <Field
         label="commit ceiling"
         value={
           commitsPerSecond > 0
             ? `${formatCount(Math.round(commitsPerSecond))}/s`
             : "—"
         }
-        hint="One second divided by the fsync. Nothing about how much work each transaction did, which is why real systems batch commits."
+        title="One second divided by the fsync. Nothing about how much work each transaction did, which is why real systems batch commits."
       />
-      <Stat
+      <Field
         label="images avoided"
-        value={avoided > 0 ? `${(avoided * 100).toFixed(0)}%` : "0%"}
-        hint="Writes that replaced a staged record for the same page instead of adding one. A bulk insert is almost all of them."
+        // formatPercent, which keeps the decimal that `toFixed(0)` threw
+        // away. This is a coalescing rate during a bulk insert, so it moves
+        // in tenths once it is high, and rounding to a whole number froze it
+        // at "99%" across the whole run. The `> 0` fork went too: it existed
+        // to spell "0%", which is now what the helper returns.
+        value={formatPercent(avoided)}
+        title="Writes that replaced a staged record for the same page instead of adding one. A bulk insert is almost all of them."
       />
-      <Stat label="syncs" value={formatCount(wal.stats.syncs)} />
-      <Stat label="checkpoints" value={formatCount(wal.stats.checkpoints)} />
-      <Stat
+      <Field label="syncs" value={formatCount(wal.stats.syncs)} />
+      <Field label="checkpoints" value={formatCount(wal.stats.checkpoints)} />
+      <Field
         label="reclaimed"
         value={formatBytes(wal.stats.bytes_reclaimed)}
-        hint="Log bytes discarded by checkpoints"
+        title="Log bytes discarded by checkpoints"
       />
     </dl>
-  );
-}
-
-function Stat({
-  label,
-  value,
-  hint,
-}: {
-  label: string;
-  value: string;
-  hint?: string;
-}) {
-  return (
-    <div title={hint}>
-      <dt className="text-muted text-[10px] tracking-wide uppercase">
-        {label}
-      </dt>
-      <dd className="tabular-nums">{value}</dd>
-    </div>
   );
 }

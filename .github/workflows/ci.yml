@@ -94,7 +94,7 @@ jobs:
             || { echo "::error::api.ts is stale, run 'make types' and commit"; exit 1; }
 
   frontend:
-    name: Frontend typecheck, tests and build
+    name: Frontend lint, typecheck, tests and build
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -109,8 +109,20 @@ jobs:
 
       - run: npm ci
 
+      # Typecheck first: ESLint here is type-aware, so its findings are only
+      # worth reading against a program that compiles. Then the linter, then
+      # the formatter, which is the order the python job uses and is also the
+      # order of how much a failure tells you. A reformat is never the most
+      # interesting thing wrong with a run, so it goes last of the three and
+      # cannot mask either of the others.
       - name: tsc
         run: npm run typecheck
+
+      - name: eslint
+        run: npm run lint
+
+      - name: prettier --check
+        run: npm run format:check
 
       - name: vitest
         run: npm test
@@ -127,24 +139,9 @@ jobs:
       - name: vite build (WASM)
         run: npm run build:wasm
 
+      # These assertions used to be twenty lines of shell right here, which
+      # meant pushing was the only way to run them, and `make ci` dropped them
+      # silently while claiming to drop nothing. They live in a script now, so
+      # both can call the one copy.
       - name: The WASM build has everything it needs to boot
-        run: |
-          test -s dist/wasm-manifest.json \
-            || { echo "::error::dist/wasm-manifest.json is missing"; exit 1; }
-          engine=$(node -p "require('./dist/wasm-manifest.json').engine")
-          pyodide=$(node -p "require('./dist/wasm-manifest.json').pyodide")
-          for asset in \
-            "dist/$engine" \
-            "dist/${pyodide}pyodide.mjs" \
-            "dist/${pyodide}pyodide.asm.wasm" \
-            "dist/${pyodide}python_stdlib.zip" \
-            "dist/${pyodide}pyodide-lock.json"
-          do
-            test -s "$asset" || { echo "::error::$asset is missing or empty"; exit 1; }
-          done
-          # The manifest must name the *current* engine, not a stale bundle.
-          version=$(grep -oE '__version__ = "[^"]+"' ../engine/__init__.py | cut -d'"' -f2)
-          manifest=$(node -p "require('./dist/wasm-manifest.json').engineVersion")
-          test "$manifest" = "$version" \
-            || { echo "::error::bundle is engine $manifest, repo is $version"; exit 1; }
-          echo "WASM bundle carries engine $version, $(du -sh dist | cut -f1) total"
+        run: npm run check:wasm

@@ -19,20 +19,41 @@
  */
 
 import { demoStatements } from "../visualizer/src/lib/demoSql.ts";
-import type { TableDetail } from "../visualizer/src/types/api.ts";
+import type { ColumnModel, TableDetail } from "../visualizer/src/types/api.ts";
 
+const COLUMNS: ColumnModel[] = [
+  { name: "id", type: "INTEGER", nullable: false, primary_key: true, fixed_size: 8 },
+  { name: "email", type: "TEXT", nullable: false, primary_key: false, fixed_size: null },
+  { name: "age", type: "INTEGER", nullable: true, primary_key: false, fixed_size: 8 },
+  { name: "active", type: "BOOLEAN", nullable: true, primary_key: false, fixed_size: 1 },
+];
+
+/**
+ * `schema` and `storage` are filled in rather than cast past. `demoSql.ts`
+ * reads only `name` and `columns`, so the two zero-filled blocks below carry
+ * no information, but writing them out is what puts this file inside the
+ * guarantee the generated types exist for: rename a Pydantic field and this
+ * fails to typecheck, which is the whole point of generating `api.ts`. The
+ * `as never` casts that used to stand here bought silence from an editor for
+ * a file that nothing typechecked.
+ */
 const FIXTURE: TableDetail = {
   table_id: 100,
   name: "users",
   is_system: false,
-  schema: { columns: [], fixed_width: false, byte_size: null } as never,
-  columns: [
-    { name: "id", type: "INTEGER", nullable: false, primary_key: true, fixed_size: 8 },
-    { name: "email", type: "TEXT", nullable: false, primary_key: false, fixed_size: null },
-    { name: "age", type: "INTEGER", nullable: true, primary_key: false, fixed_size: 8 },
-    { name: "active", type: "BOOLEAN", nullable: true, primary_key: false, fixed_size: 1 },
-  ],
-  storage: {} as never,
+  schema: { columns: COLUMNS, null_bitmap_size: 1, fixed_row_size: null },
+  columns: COLUMNS,
+  storage: {
+    first_page: 0,
+    last_page: 0,
+    page_ids: [],
+    page_count: 0,
+    row_count: 0,
+    version_count: 0,
+    bytes_allocated: 0,
+    free_space: 0,
+    reclaimable_space: 0,
+  },
 };
 
 process.stdout.write(

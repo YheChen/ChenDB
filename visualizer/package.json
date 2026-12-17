@@ -3,17 +3,25 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
   "description": "Visual Database Explorer for the ChenDB engine.",
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "test": "vitest run",
     "test:watch": "vitest",
     "bundle:engine": "node scripts/bundle-engine.mjs",
     "build:wasm": "npm run bundle:engine && VITE_CHENDB_WASM=1 tsc -b && VITE_CHENDB_WASM=1 vite build --base ./",
-    "preview:wasm": "npm run build:wasm && vite preview --port 4173"
+    "check:wasm": "node scripts/check-wasm-manifest.mjs",
+    "preview:wasm": "npm run build:wasm && vite preview --port 4173",
+    "ci": "npm run typecheck && npm run lint && npm run format:check && npm test && npm run build && npm run build:wasm && npm run check:wasm"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -29,13 +37,20 @@
     "@testing-library/jest-dom": "^6.6.0",
     "@testing-library/react": "^16.1.0",
     "@testing-library/user-event": "^14.5.2",
-    "@types/node": "^26.1.1",
+    "@types/node": "^24.19.5",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^9.39.5",
+    "eslint-plugin-jsx-a11y": "^6.10.2",
+    "eslint-plugin-react-hooks": "^7.1.1",
+    "globals": "^16.5.0",
     "jsdom": "^25.0.1",
+    "prettier": "^3.10.3",
+    "prettier-plugin-tailwindcss": "^0.8.1",
     "tailwindcss": "^4.0.0",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.76.0",
     "vite": "^6.0.0",
     "vitest": "^3.2.7"
   }
